@@ -1,0 +1,68 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+.eggs/
+*.egg-info/
+.wheels/
+pip-wheel-metadata/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Test and tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+
+# Qt / PySide generated files
+*.qmlc
+*.jsc
+.qt/
+.qt_for_python/
+
+# IDEs and editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+*.old
+
+# Environment variables and local secrets
+.env
+.env.*
+!.env.example
+
+# Local Writer World user projects and resources
+*.storyproj
+*.storyproj-wal
+*.storyproj-shm
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+local_projects/
+user_data/
+
+# Packaging output
+*.spec
+*.msi
+*.exe
+*.whl
