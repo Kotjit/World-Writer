@@ -4,12 +4,6 @@ __pycache__/
 *$py.class
 *.so
 .Python
-build/
-dist/
-.eggs/
-*.egg-info/
-.wheels/
-pip-wheel-metadata/
 
 # Virtual environments
 .venv/
@@ -62,6 +56,8 @@ local_projects/
 user_data/
 
 # Packaging output
+build/
+dist/
 *.spec
 *.msi
 *.exe

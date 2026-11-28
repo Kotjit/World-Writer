@@ -96,6 +96,7 @@
 | Элемент | Имя/идентификатор | Поведение |
 |---|---|---|
 | Дерево страниц и папок | `PagesPanel.tree` (`DraggablePagesTree`) | Иерархия страниц/папок; заголовок дерева скрыт |
+| Выделение элемента дерева | `DraggablePagesTree.drawRow()` / `PagesItemDelegate` | Единая скруглённая подсветка всей строки по ширине viewport, включая область отступа и иконки; нативная заливка `State_Selected` отключена, акцентный индикатор узкий и полупрозрачный |
 | Значок страницы | SVG `page` (ID 024, `024-page.svg`) | Для узла типа `page` |
 | Значок папки | SVG `folder` (ID 027, `027-folder.svg`) | Для узла типа `folder` |
 | Кнопка `＋` | `pagesAddButton` | Tooltip `Создать страницу или папку`; меню создания |
@@ -134,14 +135,14 @@
 
 | Порядок | Видимый элемент | `objectName` / ключ | Текущая функция |
 |---:|---|---|---|
-| 1 | Стиль абзаца | `paragraphStyleCombo` / `paragraph_style` | `Обычный текст`, `Заголовок 1`, `Заголовок 2`, `Заголовок 3`, `Цитата` |
+| 1 | Стиль абзаца | `paragraphStyleCombo` / `paragraph_style` | `Обычный текст`, `Заголовок 1`, `Заголовок 2`, `Заголовок 3` |
 | 2 | Шрифт | `fontFamilyCombo` / `font_family` | Выбор семейства шрифта; исходное значение Arial |
 | 3 | Размер шрифта | `fontSizeControl` / `font_size` | 6–96 пт; поле `fontSizeControlValue`, метка `fontSizeUnitLabel`, кнопки `fontSizeIncrease` и `fontSizeDecrease` |
 | 4 | Жирный | `tool_bold` / `bold` | Ctrl+B; переключаемое форматирование |
 | 5 | Курсив | `tool_italic` / `italic` | Ctrl+I; переключаемое форматирование |
 | 6 | Подчёркивание | `tool_underline` / `underline` | Ctrl+U; переключаемое форматирование |
 | 7 | Цвет текста | `tool_text_color` / `text_color` | Выбор цвета текста |
-| 8 | Выравнивание абзаца | `paragraphAlignmentCombo` / `alignment` | `Слева`, `По центру`, `Справа` |
+| 8 | Выравнивание абзаца | `paragraphAlignmentCombo` / `alignment` | `Слева`, `По центру`, `Справа`; пункты снабжены `align_left`, `align_center`, `align_right` |
 | 9 | Маркированный список | `tool_bullet` / `bullet` | Split-button; меню маркеров |
 | 10 | Нумерованный список | `tool_numbered` / `numbered` | Split-button; меню форматов нумерации |
 | 11 | Оформить как цитату | `tool_quote` / `quote` | Применить стиль абзаца `quote` |
@@ -153,35 +154,17 @@
 
 Меню `Нумерованный список`: `1. 2. 3.` (`numbered:decimal`), `a. b. c.` (`numbered:lower_alpha`), `A. B. C.` (`numbered:upper_alpha`), `i. ii. iii.` (`numbered:lower_roman`), `I. II. III.` (`numbered:upper_roman`), `Начать с номера…` (`numbered:start`).
 
-### 7.2 Три пользовательских SVG на панели форматирования — исправлено в 0.3.41
+### 7.2 Три новые иконки комбокнопок панели форматирования — 0.3.37 + SVG Claude
 
-В исходном наборе Claude рисунки имели названия `page-numbers`, `line-numbers` и `punctuation`. В актуальном проекте они используются как визуальные ресурсы для трёх контролов после выравнивания абзаца. **Назначения самих команд не изменены:** первая кнопка по-прежнему включает маркированный список, вторая — нумерованный список, третья — оформляет абзац как цитату.
+Из пакета `writer-world-icons` подключены ровно три новых SVG для существующих элементов панели форматирования. Заменены только файлы изображений; `objectName`, action keys, обработчики, сигналы, меню и порядок элементов не менялись.
 
-| Позиция | Реальный контрол | Action key (не менялся) | Новый SVG-файл | Исходный ID / номер |
-|---:|---|---|---|---|
-| 1 | `tool_bullet` — Маркированный список | `bullet` | `line_numbers.svg` | `line-numbers` / 146 |
-| 2 | `tool_numbered` — Нумерованный список | `numbered` | `page_numbers.svg` | `page-numbers` / 145 |
-| 3 | `tool_quote` — Оформить как цитату | `quote` | `punctuation.svg` | `punctuation` / 147 |
+| Контрол | Action key | SVG-файл | Назначение |
+|---|---|---|---|
+| `tool_bullet` | `bullet` | `005-list-bullets.svg` | Маркированный список |
+| `tool_numbered` | `numbered` | `006-list-numbers.svg` | Нумерованный список |
+| `tool_quote` | `quote` | `007-quote.svg` | Оформить абзац как цитату |
 
-Связь реализована в `writer_world/ui/icon_data.py` через `ICON_ASSET_OVERRIDES`: `bullet → line_numbers`, `numbered → page_numbers`, `quote → punctuation`. `ToolPanel._build_editor_controls()` продолжает передавать исходные `icon_name` и `key`; не нужно менять эту таблицу или обработчики для последующих корректировок рисунков.
-
-SVG нормализованы для существующей системы темы: контур использует `#D4D9E2`, который `icon_svg()` перекрашивает для светлой/тёмной темы. Новые файлы находятся в `writer_world/assets/icons/`.
-
-**Не путать рисунки и функции:** эта правка меняет только видимые SVG. Она не реализует нумерацию страниц, нумерацию строк или проверку/вставку знаков препинания как отдельные возможности редактора.
-
-### 7.2.1 Реальные виджеты и поток действий
-
-| Позиция после выравнивания | `objectName` | Tooltip | `worldIconName` / новый SVG | Action key / обработчик |
-|---:|---|---|---|---|
-| 1 | `tool_bullet` | `Маркированный список` | `bullet` → `line_numbers.svg` | `bullet`; меню `bullet:disc/circle/square`; обработка списка в `Workspace` / `PaginatedDocumentWidget` |
-| 2 | `tool_numbered` | `Нумерованный список` | `numbered` → `page_numbers.svg` | `numbered`; меню decimal/alpha/roman; обработка списка в `Workspace` / `PaginatedDocumentWidget` |
-| 3 | `tool_quote` | `Оформить как цитату` | `quote` → `punctuation.svg` | `quote`; применение стиля абзаца `quote` |
-
-Первые две — `QToolButton` в режиме `MenuButtonPopup` с настоящими меню списков. Третья — обычный `QToolButton`. Сигналы, меню, action keys, objectName и обработчики сохранены.
-
-### 7.2.2 Компактная панель
-
-В `_build_compact_controls()` есть `compactTool_bullet` и `compactTool_numbered`; они используют те же ключи `bullet` и `numbered`, поэтому `ICON_ASSET_OVERRIDES` применяет к ним те же новые рисунки. Отдельного компактного контрола для `quote` в текущей раскладке нет.
+Иконки пунктов внутри выпадающих меню не добавлялись и не изменялись. В компактной панели используются те же ключи `bullet` и `numbered`, поэтому они отображают соответствующие SVG; отдельного компактного контрола цитаты нет.
 
 ### 7.3 Компактная панель при вертикальном расположении
 
@@ -192,7 +175,8 @@ SVG нормализованы для существующей системы т
 | `T` с меню | `compactTool_paragraph_style` | Выбор стиля абзаца; меню повторяет основные стили |
 | `A` с меню | `compactTool_font_family` | Выбор семейства шрифта |
 | Число размера | `compactTool_font_size` | Текущее значение размера; меню размера |
-| `≡` с меню | `compactTool_alignment` | Выравнивание абзаца |
+| Иконка `align_combo` с меню | `compactTool_alignment` | Выравнивание абзаца; пункты меню используют `align_left`, `align_center`, `align_right` (резерв `align_justify`) |
+| Иконки выравнивания в контекстном меню редактора | `show_editor_context_menu()` → подменю «Форматирование» → «Выравнивание» | Четыре иконки `align_left`, `align_center`, `align_right`, `align_justify`; SVG-рендер с учётом светлой/тёмной темы; команды `justifyLeft`, `justifyCenter`, `justifyRight`, `justifyFull` |
 | Маркированный список с меню | `compactTool_bullet` | Варианты маркеров |
 | Нумерованный список с меню | `compactTool_numbered` | Варианты нумерации |
 
@@ -240,6 +224,7 @@ SVG нормализованы для существующей системы т
 |---|---|
 | Область документа | `pagedHtmlEditorView` — `QWebEngineView`, HTML `contenteditable`, визуализация страниц A4 |
 | Вкладки документов | `editorTabs`, внутренняя панель `editorTabBar` |
+| Выбранная вкладка страницы | `QTabBar#editorTabBar` / `QTabBar::tab:selected` (`writer_world/theme.py`) | Нижний индикатор активной вкладки использует приглушённый `selected_border`, а не насыщенный акцентный цвет темы |
 | Закрытие вкладки | Кнопка `editorTabClose`, видимый символ `×`, tooltip `Закрыть вкладку` |
 | Сохранение | `DocumentEditor.save_now()` → HTML сохраняется в хранилище страницы |
 | Форматирование | `bold`, `italic`, `underline`, списки, цитата, ссылка, изображение, таблица, цвет текста |
@@ -334,7 +319,7 @@ SVG нормализованы для существующей системы т
 
 ### Метка и её контекстное меню
 
-`MapMarkerItem` отображает значок-метку и название. Двойной щелчок по метке — `Переименовать метку`. Контекстное меню:
+`MapMarkerItem` отображает цветной маркер-булавку из `writer_world/assets/icons/map_pin.svg` (головка окрашивается в цвет метки; контур и металлическая ножка сохраняются). При наведении курсора или включённом показе названий над маркером появляется компактная плашка с названием: она расположена по центру относительно метки, имеет скруглённые углы и небольшой указатель вниз; цвет плашки совпадает с цветом маркера, цвет текста автоматически выбирается контрастным. Двойной щелчок по метке — `Переименовать метку`. Контекстное меню:
 
 1. `Создать связь с другой меткой…`.
 2. `Переименовать метку`.
@@ -415,12 +400,12 @@ SVG нормализованы для существующей системы т
 | Подчёркивание | `underline.svg` | `tool_underline` |
 | Цвет текста | `text_color.svg` | `tool_text_color` |
 | Стиль абзаца | `style_normal.svg`, `style_heading1.svg`, `style_heading2.svg`, `style_heading3.svg`, `style_quote.svg` | пункты `paragraphStyleCombo` |
-| Шрифт | `font_family.svg` | `fontFamilyCombo` / compactTool_font_family |
-| Размер шрифта | `font_size.svg` | `FontSizeControl` / compactTool_font_size |
-| Выравнивание | `align_left.svg`, `align_center.svg`, `align_right.svg`, `align_justify.svg`, `align_combo.svg` | `paragraphAlignmentCombo` / compactTool_alignment |
-| Маркированный список | action key `bullet` → `line_numbers.svg` | `tool_bullet` / `compactTool_bullet` |
-| Нумерованный список | action key `numbered` → `page_numbers.svg` | `tool_numbered` / `compactTool_numbered` |
-| Цитата | action key `quote` → `punctuation.svg` | `tool_quote` |
+| Шрифт | `font_family.svg` | `fontFamilyCombo` (`worldIconName="font_family"`) / compactTool_font_family |
+| Размер шрифта | `font_size.svg` | `FontSizeControl` (`fontSizeControlIcon`) / compactTool_font_size |
+| Выравнивание | `_ICON_BODY`: `align_left`, `align_center`, `align_right`, `align_justify`, `align_combo` | `paragraphAlignmentCombo` (иконки пунктов) / `compactTool_alignment` (иконка кнопки и пункты меню); рисунки перенесены по образцу 0.3.41; SVG-фрагменты имеют явные stroke/fill, чтобы корректно отображаться в компактной комбокнопке и её меню |
+| Маркированный список | action key `bullet` → `005-list-bullets.svg` | `tool_bullet` / `compactTool_bullet` |
+| Нумерованный список | action key `numbered` → `006-list-numbers.svg` | `tool_numbered` / `compactTool_numbered` |
+| Цитата | action key `quote` → `007-quote.svg` | `tool_quote` |
 | Вставить ссылку | `link_insert.svg` | `tool_link` |
 | Вставить изображение | `image_insert.svg` | `tool_image` |
 | Вставить таблицу | `table_insert.svg` | `tool_table` |
@@ -468,3 +453,62 @@ SVG нормализованы для существующей системы т
 6. Исторический `actions-map.csv` из 0.3.35 — только справка о желаемых/предлагаемых действиях, не доказательство существования UI.
 
 **Обновление атласа обязательно при каждом изменении интерфейса.** Если элемент переименован, удалён, перемещён, получил новый `objectName`, action key, callback или SVG, отредактировать соответствующие таблицы в этом файле в том же изменении.
+
+
+## Исправление 0.3.42 — иконки комбокнопок списков
+
+Три изображения применяются **только к закрытым кнопкам панели форматирования**, а не к пунктам выпадающих меню:
+
+| Элемент | objectName | Действие | Иконка |
+|---|---|---|---|
+| Маркированный список | `tool_bullet` / `compactTool_bullet` | `bullet` | `toolbar_bullet.svg` (из `005-list-bullets.svg`) |
+| Нумерованный список | `tool_numbered` / `compactTool_numbered` | `numbered` | `toolbar_numbered.svg` (из `006-list-numbers.svg`) |
+| Цитата | `tool_quote` | `quote` | `toolbar_quote.svg` (из `007-quote.svg`) |
+
+**Подключение в 0.3.37:** `_TOOLBAR_ASSET_IDS` в `writer_world/ui/tool_panel.py` направляет ключи `bullet`, `numbered` и `quote` на отдельные записи `toolbar-bullet`, `toolbar-numbered` и `toolbar-quote` в `manifest.json`. Закрытые горизонтальные кнопки `tool_bullet`, `tool_numbered`, `tool_quote` и компактные кнопки `compactTool_bullet`, `compactTool_numbered` получают эти SVG через `_make_icon()`.
+
+**Важно:** SVG `toolbar_bullet`, `toolbar_numbered`, `toolbar_quote` — отдельные toolbar-only assets. Не заменять ими общие `bullet.svg`, `numbered.svg`, `quote.svg`. Пункты выпадающих меню маркированного и нумерованного списков остаются текстовыми, без добавленных иконок.
+
+В `writer_world/ui/tool_panel.py` также восстановлена отсутствовавшая функция `_paint_chevron`, используемая `ChevronButton`, `ToolbarComboBox` и `OutlinedToolButton`.
+
+
+## Версия 0.3.43 — только иконки трёх комбокнопок
+
+| Кнопка | Сохраняемое действие | SVG кнопки |
+|---|---|---|
+| Маркированный список | `bullet` | `toolbar_bullet.svg` (Claude `005-list-bullets.svg`) |
+| Нумерованный список | `numbered` | `toolbar_numbered.svg` (Claude `006-list-numbers.svg`) |
+| Цитата | `quote` | `toolbar_quote.svg` (Claude `007-quote.svg`) |
+
+Эти SVG используются только как рисунки закрытых кнопок. Общие `bullet.svg`, `numbered.svg`, `quote.svg` не заменены. Пункты выпадающих меню оставлены без иконок; подписи, порядок, действия и обработчики не менялись.
+
+`writer_world/ui/tool_panel.py`: добавлена отсутствовавшая `_paint_chevron`, вызываемая кастомными контролами; исправляет `NameError` в `paintEvent`.
+
+
+### 7.2.3 Иконки контролов панели форматирования (перенос из 0.3.41)
+
+В горизонтальной панели редактора восстановлено отображение пиктограмм в закрытых полях комбобоксов и в контроле размера шрифта:
+
+- `paragraphStyleCombo`: иконка текущего стиля абзаца (`style_normal`, `style_heading1`, `style_heading2`, `style_heading3`, `style_quote`);
+- `fontFamilyCombo`: фиксированная иконка `font_family`;
+- `fontSizeControl`: отдельная иконка `font_size` (`fontSizeControlIcon`);
+- `paragraphAlignmentCombo`: иконки текущего варианта выравнивания (`align_left`, `align_center`, `align_right`) — уже присутствовали и сохранены.
+
+Рендер закрытого комбобокса использует иконку текущего пункта, а при её отсутствии — `worldIconName`. Названия, значения, обработчики, размеры и порядок контролов не менялись. В 0.3.37 для недостающих рисунков используются локальные fallback SVG-описания в `tool_panel.py`.
+
+
+### Карта — выделение метки
+
+`MapMarkerItem.paint()` рисует пунктирный контур выделения вокруг самой булавки (`QRectF(-14, -31, 28, 32)`). Плавающая подпись над меткой не обводится рамкой: её видимость зависит от наведения/настройки показа названий, а не от выделения. `boundingRect()` включает область контура выделения.
+
+
+## Точечная правка панели форматирования — шрифты и стиль абзаца
+
+- Из списка `paragraphStyleCombo` удалён пункт `Цитата`; в нём остаются `Обычный текст` и три уровня заголовков.
+- Отдельная команда `tool_quote` / `quote` на панели сохранена: удалён только вариант из списка стилей абзаца, не сама функция цитаты.
+- Для закрытого поля `fontFamilyCombo` задан `worldIconName="font_family"`, поэтому кастомная отрисовка `ToolbarComboBox` показывает пиктограмму шрифта рядом с названием семейства.
+- В `FontSizeControl` усилена видимость `fontSizeControlIcon` и увеличена область пиктограммы; поле значения, единицы и кнопки изменения размера сохранены.
+
+## Исправление выделения страниц в дереве
+
+`PagesPanel.tree` (`DraggablePagesTree`) использует `drawRow()` для единой подсветки всей строки, включая область ветвей и пространство справа от текста. `PagesItemDelegate.initStyleOption()` снимает `State_Selected`, `State_HasFocus`, `State_KeyboardFocusChange` и `State_MouseOver` уже после инициализации параметров Qt. Это важно: очистка флагов только в `paint()` до `super().paint()` не работала, потому что базовый `QStyledItemDelegate.paint()` повторно вызывает `initStyleOption()` и восстанавливает состояние выделения, из-за чего нативная подсветка появлялась под иконкой. В `theme.py` для `QTreeWidget::item:selected` и `:!active` фон и рамка остаются прозрачными/отключёнными; `show-decoration-selected: 0` отключает отдельную нативную заливку области декорации (отступа/ветви) у вложенных страниц. Единственный фон выделения рисуется `drawRow()` на всю ширину строки. Стили выделения `QListWidget` не меняются.
