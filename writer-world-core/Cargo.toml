@@ -1,0 +1,15 @@
+[package]
+name = "writer-world-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.79"
+description = "Ядро Writer World: хранилище проекта (SQLite), граф сюжета, геометрия A4"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+fontdue = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
