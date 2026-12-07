@@ -41,8 +41,9 @@ pub fn tokenize(input: &str) -> Vec<Token> {
                 continue;
             }
             // Символ '<' без корректного завершённого тега — обычный текст.
-            tokens.push(Token::Text("<".to_string()));
-            rest = &rest[1..];
+            let next = rest[1..].find('<').map(|offset| offset + 1).unwrap_or(rest.len());
+            tokens.push(Token::Text(rest[..next].to_string()));
+            rest = &rest[next..];
             continue;
         }
         let next = rest.find('<').unwrap_or(rest.len());
