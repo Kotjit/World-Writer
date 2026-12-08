@@ -38,6 +38,9 @@ const WORLD_TILE_W: f32 = 143.0;
 const MENU_BAR_H: f32 = 34.0;
 /// Ширина колонки дерева в широкой панели «Страницы».
 const PAGES_COLUMN_W: f32 = 220.0;
+/// Единые радиусы скруглений: элементы управления и всплывающие окна (меню, диалоги, списки).
+const RADIUS_CTRL: f32 = 4.0;
+const RADIUS_POPUP: f32 = 6.0;
 /// Единые ширины элементов панели инструментов: списки и размер шрифта.
 /// Сетка панели инструментов: ячейка 30 px, интервал 3 px. Ширина элемента в n ячеек
 /// = n*30 + (n-1)*3, поэтому все строки выравниваются по одной сетке.
@@ -47,7 +50,8 @@ fn font_button(current: String, open: bool) -> Element<'static, Message> {
         row![
             text(current).size(FONT_UI),
             horizontal_space(),
-            text("▾").size(FONT_SMALL).font(iced::Font::with_name("Segoe UI Symbol")),
+            // Та же стрелка из иконочного шрифта iced и того же размера, что у выпадающих списков.
+            text("\u{e800}").size(FONT_SMALL).font(iced::Font::with_name("Iced-Icons")),
         ]
         .align_y(iced::alignment::Vertical::Center),
     )
@@ -56,21 +60,32 @@ fn font_button(current: String, open: bool) -> Element<'static, Message> {
     .padding([4, 8])
     .style(ui_btn_style(open))
     .on_press(Message::ToggleFontGrid);
-    tooltip(btn, text("Выбрать шрифт").size(FONT_SMALL), tooltip::Position::Bottom).into()
+    tip(btn, "Выбрать шрифт", tooltip::Position::Bottom).into()
 }
 
 fn toolbar_slots(n: usize) -> f32 {
     n as f32 * TOOL_BTN + (n as f32 - 1.0) * 3.0
 }
 /// Минимальная ширина области редактора; ниже неё боковые панели скрываются.
+/// Форматы листа Word: название, ширина, высота и поле в px (96 dpi).
+const PAGE_FORMATS: [(&str, f32, f32, f32); 7] = [
+    ("A4 (210×297 мм)", 794.0, 1123.0, 96.0),
+    ("A3 (297×420 мм)", 1123.0, 1587.0, 96.0),
+    ("A5 (148×210 мм)", 559.0, 794.0, 72.0),
+    ("B5 (182×257 мм)", 688.0, 971.0, 72.0),
+    ("Letter (216×279 мм)", 816.0, 1056.0, 96.0),
+    ("Legal (216×356 мм)", 816.0, 1344.0, 96.0),
+    ("Executive (184×267 мм)", 696.0, 1008.0, 96.0),
+];
+const WORLD_MIN_W: f32 = 360.0;
 const EDITOR_MIN_W: f32 = 560.0;
 /// Ширина окна, ниже которой панель «Мир» скрывается автоматически.
 const WORLD_AUTO_HIDE_W: f32 = 0.0;
 /// Ширина окна, ниже которой панель «Страницы» скрывается автоматически.
 const PAGES_AUTO_HIDE_W: f32 = 0.0;
 const SCREEN_GAP: f32 = 24.0;
-const PAGE_TOP_GAP: f32 = 24.0;
-const INK: Color = Color::from_rgb(0x20 as f32 / 255.0, 0x28 as f32 / 255.0, 0x33 as f32 / 255.0);
+const PAGE_TOP_GAP: f32 = 48.0;
+const INK: Color = Color::from_rgb(0x0E as f32 / 255.0, 0x10 as f32 / 255.0, 0x14 as f32 / 255.0);
 const MUTED: Color = Color::from_rgb(0x5B as f32 / 255.0, 0x64 as f32 / 255.0, 0x70 as f32 / 255.0);
 static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4D5134);
 
@@ -107,6 +122,9 @@ const ICON_PAGE: &[u8] = include_bytes!("../assets/icons/024-page.svg");
 const ICON_FOLDER: &[u8] = include_bytes!("../assets/icons/027-folder.svg");
 const ICON_FOLDER_OPEN: &[u8] = include_bytes!("../assets/icons/029-folder-open.svg");
 const ICON_LINK: &[u8] = include_bytes!("../assets/icons/008-link.svg");
+const ICON_PLUS: &[u8] = include_bytes!("../assets/icons/202-plus.svg");
+const ICON_CLOSE: &[u8] = include_bytes!("../assets/icons/200-close.svg");
+const ICON_CHAPTER: &[u8] = include_bytes!("../assets/icons/201-chapter.svg");
 const ICON_SEARCH: &[u8] = include_bytes!("../assets/icons/042-search.svg");
 #[allow(dead_code)]
 const ICON_VARIABLES: &[u8] = include_bytes!("../assets/icons/071-variables.svg");
@@ -317,11 +335,13 @@ fn tool_icon(tool: Tool) -> Option<&'static [u8]> {
 }
 
 /// Значок элемента дерева: папка (закрытая или открытая) или страница.
-fn tree_icon(is_folder: bool, open: bool) -> Element<'static, Message> {
-    let bytes = match (is_folder, open) {
-        (true, true) => ICON_FOLDER_OPEN,
-        (true, false) => ICON_FOLDER,
-        (false, _) => ICON_PAGE,
+fn tree_icon(kind: RowKind, open: bool) -> Element<'static, Message> {
+    let bytes = match kind {
+        RowKind::Folder if open => ICON_FOLDER_OPEN,
+        RowKind::Folder => ICON_FOLDER,
+        RowKind::Space => ICON_SPACE,
+        RowKind::Map => ICON_MAP_FILE,
+        RowKind::Page => ICON_PAGE,
     };
     icon(bytes)
 }
@@ -343,7 +363,7 @@ fn ui_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Styl
         if active {
             button::Style {
                 background: Some(Background::Color(pal_accent())),
-                text_color: Color::WHITE,
+                text_color: on_accent(),
                 border: Border { color: pal_accent(), width: 1.0, radius: 4.0.into() },
                 ..button::primary(theme, status)
             }
@@ -388,7 +408,7 @@ fn icon(bytes: &'static [u8]) -> Element<'static, Message> {
 
 
 fn icon_sized(bytes: &'static [u8], size: f32) -> Element<'static, Message> {
-    svg(svg::Handle::from_memory(bytes))
+    svg(toolbar_icon_handle(bytes, false, is_dark()))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .content_fit(iced::ContentFit::Contain)
@@ -414,23 +434,31 @@ fn hex(value: u32) -> Color {
 }
 
 // Цвета по theme.py: тёмная и светлая палитры.
+/// Светлый ли акцент: тогда надписи на нём чёрные, иначе белые.
+fn accent_is_light() -> bool {
+    let c = pal_accent();
+    0.299 * c.r + 0.587 * c.g + 0.114 * c.b > 0.55
+}
+fn on_accent() -> Color {
+    if accent_is_light() { Color::BLACK } else { Color::WHITE }
+}
 fn pal_bg() -> Color {
-    if is_dark() { hex(0x202328) } else { hex(0xE8E8E8) }
+    if is_dark() { hex(0x202328) } else { hex(0xCDD1D6) }
 }
 fn pal_panel() -> Color {
-    if is_dark() { hex(0x292D33) } else { hex(0xF5F5F5) }
+    if is_dark() { hex(0x292D33) } else { hex(0xE3E5E8) }
 }
 fn pal_panel_alt() -> Color {
-    if is_dark() { hex(0x30353D) } else { hex(0xECECEC) }
+    if is_dark() { hex(0x30353D) } else { hex(0xD3D6DB) }
 }
 fn pal_text() -> Color {
-    if is_dark() { hex(0xE7E9ED) } else { hex(0x252525) }
+    if is_dark() { hex(0xE7E9ED) } else { hex(0x16191D) }
 }
 fn pal_muted() -> Color {
-    if is_dark() { hex(0xA2A9B3) } else { hex(0x666666) }
+    if is_dark() { hex(0xA2A9B3) } else { hex(0x474E57) }
 }
 fn pal_border() -> Color {
-    if is_dark() { hex(0x3D434C) } else { hex(0xC8C8C8) }
+    if is_dark() { hex(0x3D434C) } else { hex(0xA9AFB8) }
 }
 
 /// Строка, которая при узком окне прокручивается по горизонтали, а не налезает сама на себя.
@@ -443,6 +471,15 @@ fn hscroll(content: Element<'_, Message>) -> Element<'_, Message> {
 }
 
 /// Тонкая горизонтальная линия между областями окна (меню, вкладки, панель, строка статуса).
+/// Единый вид всплывающих окон: контекстные и верхние меню, диалоги, сетка шрифтов, стартовая панель.
+fn popup_box_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(pal_panel())),
+        border: Border { color: pal_border(), width: 1.0, radius: RADIUS_POPUP.into() },
+        ..Default::default()
+    }
+}
+
 /// Вертикальный разделитель 1 px цвета рамок.
 fn vline() -> Element<'static, Message> {
     container(text(""))
@@ -471,8 +508,8 @@ fn flat_button_style(active: bool) -> impl Fn(&Theme, button::Status) -> button:
     move |theme: &Theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
-            background: if active || hovered { Some(Background::Color(pal_panel_alt())) } else { None },
-            text_color: pal_text(),
+            background: if active { Some(Background::Color(pal_accent())) } else if hovered { Some(Background::Color(pal_panel_alt())) } else { None },
+            text_color: if active { on_accent() } else { pal_text() },
             border: Border {
                 color: if active { pal_border() } else { Color::TRANSPARENT },
                 width: 1.0,
@@ -531,7 +568,7 @@ fn tool_hint(tool: Tool) -> &'static str {
         Tool::AlignCenter => "По центру",
         Tool::AlignRight => "По правому краю",
         Tool::Quote => "Оформить как цитату",
-        Tool::Table => "Вставить таблицу 3×3",
+        Tool::Table => "Вставить таблицу",
         Tool::Image => "Вставить изображение",
         Tool::New => "Новый проект",
         Tool::Open => "Открыть проект",
@@ -583,7 +620,7 @@ fn tool_hint(tool: Tool) -> &'static str {
 fn add_plus_button(hint: &'static str, message: Message) -> Element<'static, Message> {
     // Та же геометрия, что у кнопок-значков панели: квадрат 30×30, отступ 4, текст 13.
     let btn = button(
-        container(text("+").size(FONT_UI))
+        container(toolbar_icon(ICON_PLUS, false))
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
@@ -594,7 +631,7 @@ fn add_plus_button(hint: &'static str, message: Message) -> Element<'static, Mes
     .padding(4)
     .style(ui_btn_style(false))
     .on_press(message);
-    tooltip(btn, text(hint).size(FONT_SMALL), tooltip::Position::Bottom).into()
+    tip(btn, hint, tooltip::Position::Bottom).into()
 }
 
 /// Утолщает штрихи SVG: исходные линии 1.75 при 20 px выглядят слишком тонкими.
@@ -624,9 +661,10 @@ fn thicken_strokes(src: &str, k: f32) -> String {
 /// выбранного состояния, как в Python ToolPanel._make_icon.
 fn toolbar_icon_handle(bytes: &'static [u8], active: bool, dark: bool) -> svg::Handle {
     static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<(usize, bool, bool), svg::Handle>>,
+        std::sync::Mutex<HashMap<(usize, bool, bool, bool), svg::Handle>>,
     > = std::sync::OnceLock::new();
-    let key = (bytes.as_ptr() as usize, dark, active);
+    let light = accent_is_light();
+    let key = (bytes.as_ptr() as usize, dark, active, light);
     let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut handles = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(handle) = handles.get(&key) {
@@ -634,9 +672,9 @@ fn toolbar_icon_handle(bytes: &'static [u8], active: bool, dark: bool) -> svg::H
     }
 
     let color = match (dark, active) {
-        (true, true) => "#F4F7FA",
+        (_, true) if light => "#111111",
+        (_, true) => "#F4F7FA",
         (true, false) => "#D4DEE9",
-        (false, true) => "#29313B",
         (false, false) => "#485462",
     };
     let data = match std::str::from_utf8(bytes) {
@@ -679,7 +717,7 @@ fn outlined_icon_button(
         .padding(4)
         .style(ui_btn_style(active))
         .on_press(message);
-    tooltip(btn, text(hint).size(FONT_SMALL), tooltip::Position::Bottom).into()
+    tip(btn, hint, tooltip::Position::Bottom).into()
 }
 
 fn board_tool_button(tool: Tool, active: bool) -> Element<'static, Message> {
@@ -714,7 +752,7 @@ fn tool_button(label: &'static str, tool: Tool) -> Element<'static, Message> {
     if hint.is_empty() {
         btn.into()
     } else {
-        tooltip(btn, text(hint).size(FONT_SMALL), tooltip::Position::Bottom).into()
+        tip(btn, hint, tooltip::Position::Bottom).into()
     }
 }
 
@@ -741,7 +779,7 @@ fn tool_button_active(label: &'static str, tool: Tool, active: bool) -> Element<
         .padding(4)
         .style(ui_btn_style(active))
         .on_press(Message::Tool(tool));
-    if hint.is_empty() { btn.into() } else { tooltip(btn, text(hint).size(FONT_SMALL), tooltip::Position::Bottom).into() }
+    if hint.is_empty() { btn.into() } else { tip(btn, hint, tooltip::Position::Bottom).into() }
 }
 
 fn toggle_button(tool: Tool, active: bool) -> Element<'static, Message> {
@@ -759,7 +797,7 @@ fn toggle_button(tool: Tool, active: bool) -> Element<'static, Message> {
     if hint.is_empty() {
         btn.into()
     } else {
-        tooltip(btn, text(hint).size(FONT_SMALL), tooltip::Position::Bottom).into()
+        tip(btn, hint, tooltip::Position::Bottom).into()
     }
 }
 
@@ -791,7 +829,7 @@ fn menu_item_style(selected: bool, status: button::Status) -> button::Style {
     button::Style {
         background: Some(Background::Color(background)),
         text_color: Color::from_rgb8(0xF2, 0xF4, 0xF7),
-        border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 3.0.into() },
+        border: Border { color: Color::TRANSPARENT, width: 0.0, radius: RADIUS_CTRL.into() },
         ..Default::default()
     }
 }
@@ -799,11 +837,11 @@ fn menu_item_style(selected: bool, status: button::Status) -> button::Style {
 /// Раскрытый список: серая подложка, выбранный пункт — тёмная полоса со светлым текстом.
 fn combo_menu_style(_theme: &Theme) -> iced::overlay::menu::Style {
     iced::overlay::menu::Style {
-        background: Background::Color(Color::from_rgb8(0x6A, 0x6D, 0x72)),
-        border: Border { color: Color::from_rgb8(0x4A, 0x4D, 0x52), width: 1.0, radius: 4.0.into() },
-        text_color: Color::from_rgb8(0xF2, 0xF4, 0xF7),
-        selected_text_color: Color::WHITE,
-        selected_background: Background::Color(Color::from_rgb8(0x3A, 0x41, 0x4B)),
+        background: Background::Color(if is_dark() { hex(0x6A6D72) } else { hex(0xEDEEF0) }),
+        border: Border { color: if is_dark() { hex(0x4A4D52) } else { pal_border() }, width: 1.0, radius: RADIUS_POPUP.into() },
+        text_color: if is_dark() { hex(0xF2F4F7) } else { pal_text() },
+        selected_text_color: on_accent(),
+        selected_background: Background::Color(pal_accent()),
     }
 }
 
@@ -821,9 +859,19 @@ fn combo_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     }
 }
 
+/// Подсказка с фоном и обводкой, чтобы не сливалась с тем, что под ней.
+fn tip<'a>(content: impl Into<Element<'a, Message>>, hint: impl ToString, position: tooltip::Position) -> tooltip::Tooltip<'a, Message> {
+    let label = hint.to_string();
+    let boxed = |value: String| container(text(value).size(FONT_SMALL)).padding(7).style(popup_box_style);
+    // Второй слой Stack рисуется отдельным слоем рендера: текст из-под подсказки не просвечивает.
+    let body = Stack::new().push(boxed(label.clone())).push(boxed(label));
+    tooltip(content, body, position).gap(4)
+}
+
 /// Варианты выпадающих списков панели форматирования.
 fn style_options() -> Vec<String> {
-    ["Обычный текст", "Заголовок 1", "Заголовок 2", "Заголовок 3"].iter().map(|s| s.to_string()).collect()
+    ["Обычный текст", "Заголовок 1", "Заголовок 2", "Заголовок 3", "Заголовок 4"]
+        .iter().map(|s| s.to_string()).collect()
 }
 
 fn style_name(heading: Option<u8>) -> String {
@@ -831,6 +879,7 @@ fn style_name(heading: Option<u8>) -> String {
         Some(1) => "Заголовок 1",
         Some(2) => "Заголовок 2",
         Some(3) => "Заголовок 3",
+        Some(4) => "Заголовок 4",
         _ => "Обычный текст",
     }
     .to_string()
@@ -943,6 +992,7 @@ fn list_name(kind: Option<ListKind>) -> String {
 }
 
 /// Цвета текста: название и значение `#rrggbb` (или «Авто» — цвет по умолчанию).
+#[allow(dead_code)]
 const COLOR_CHOICES: [(&str, &str); 7] = [
     ("Авто", ""),
     ("Чёрный", "#000000"),
@@ -953,11 +1003,13 @@ const COLOR_CHOICES: [(&str, &str); 7] = [
     ("Оранжевый", "#EF6C00"),
 ];
 
+#[allow(dead_code)]
 fn color_options() -> Vec<String> {
     COLOR_CHOICES.iter().map(|(name, _)| name.to_string()).collect()
 }
 
 /// Название цвета для списка: по значению из текста под курсором.
+#[allow(dead_code)]
 fn color_name(value: Option<String>) -> String {
     let Some(value) = value else {
         return "Авто".to_string();
@@ -970,6 +1022,7 @@ fn color_name(value: Option<String>) -> String {
 }
 
 /// Значение цвета по названию; `None` — цвет по умолчанию.
+#[allow(dead_code)]
 fn color_value(name: &str) -> Option<String> {
     COLOR_CHOICES
         .iter()
@@ -989,6 +1042,15 @@ fn separator() -> Element<'static, Message> {
         .into()
 }
 
+/// Шрифт iced по имени семейства из стиля текста (то же, чем меряет раскладка).
+fn doc_font(style: &writer_world_core::document::CharStyle) -> iced::Font {
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, &'static str>>> = std::sync::OnceLock::new();
+    let name = style.font_family.as_deref().unwrap_or("Arial");
+    let mut names = NAMES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let name = *names.entry(name.to_string()).or_insert_with(|| Box::leak(name.to_string().into_boxed_str()));
+    iced::Font::with_name(name)
+}
+
 fn measurer() -> writer_world_core::font_measure::FontMeasurer {
     let fonts = FONTS.get_or_init(|| std::sync::Arc::new(writer_world_core::font_measure::FontSet::load()));
     writer_world_core::font_measure::FontMeasurer::new(fonts.clone())
@@ -996,9 +1058,21 @@ fn measurer() -> writer_world_core::font_measure::FontMeasurer {
 
 /// Масштаб и левый край листа в области холста. Лист уменьшается, если не помещается
 /// по ширине (не меньше 35%), и центрируется в доступной области.
+/// Масштаб листа в процентах (50–200), общий для отрисовки и попадания мышью.
+static PAGE_ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+/// Реальный масштаб, который пользователь видит как 100%.
+const PAGE_ZOOM_BASE: f32 = 0.9;
+/// Проценты, показываемые пользователю.
+fn page_zoom_percent() -> i32 {
+    PAGE_ZOOM.load(std::sync::atomic::Ordering::Relaxed) as i32
+}
+fn page_zoom() -> f32 {
+    page_zoom_percent() as f32 / 100.0 * PAGE_ZOOM_BASE
+}
+
 fn page_geometry(canvas_width: f32, page_width: f32) -> (f32, f32) {
     let avail = (canvas_width - 2.0 * SCREEN_PAD).max(1.0);
-    let s = (avail / page_width).clamp(0.35, 1.0);
+    let s = (avail / page_width).clamp(0.35, 1.0) * page_zoom();
     let w = page_width * s;
     let left = ((canvas_width - w) * 0.5).max(SCREEN_PAD * 0.5);
     (s, left)
@@ -1078,8 +1152,18 @@ struct CardEdit {
     custom: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FloatKind { Object, Table, Color, Link, Format }
+
 #[derive(Debug, Clone)]
 enum Message {
+    ObjectWindowClose,
+    TableWindowClose,
+    TableSize(usize, usize),
+    TableInsert(usize, usize),
+    FloatGrab(FloatKind),
+    FloatMove(Point),
+    FloatDrop,
     Key(iced::window::Id, Key, Modifiers, Option<String>),
     Click { page: usize, x: f32, y: f32 },
     Tool(Tool),
@@ -1141,6 +1225,7 @@ enum Message {
     MapOpenWorldObject(i64),
     MapAddMarkerAt { x: f64, y: f64 },
     MapClusterPress { ids: Vec<String> },
+    MapDeleteGroup(Vec<String>),
     MapMove { x: f32, y: f32 },
     MapRelease,
     MapPan { dx: f32, dy: f32 },
@@ -1189,7 +1274,28 @@ enum Message {
     SizePicked(String),
     AlignPicked(String),
     ListPicked(String),
-    ColorPicked(String),
+    ColorWindow(bool),
+    ColorWheel(f32, f32),
+    ColorValue(f32),
+    ColorSet(Option<String>),
+    ChapterOpen(i64, usize),
+    AccentWindow,
+    PagesPlus,
+    EditorDelete,
+    HoverItem(Option<(String, String)>),
+    HoverPage(i64),
+    ImagePicked(Box<Message>, Option<std::path::PathBuf>),
+    FontPreview(String),
+    FontPreviewEnd,
+    PageFormat(usize),
+    /// Шаг масштаба в процентах; 0 — вернуть 100%.
+    PageZoom(i32),
+    FormatWindow(bool),
+    LeavePage(i64),
+    HoverPages(bool),
+    PointerDown,
+    DropLink { page: usize, x: f32, y: f32 },
+    LinkHover(Option<String>),
     LinkInput(String),
     CtxOpen(CtxMenu),
     EditorCopy,
@@ -1273,11 +1379,24 @@ struct MapDrag {
 }
 
 /// Строка дерева страниц: страница или папка.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowKind { Page, Folder, Space, Map }
+
+// Тип файла хранится в содержимом строки, поэтому схема базы не меняется.
+const SPACE_MARK: &str = "ww:space:";
+const MAP_MARK: &str = "ww:map:";
+const ICON_LABELS_ON: &[u8] = include_bytes!("../assets/icons/205-labels-on.svg");
+const ICON_LABELS_OFF: &[u8] = include_bytes!("../assets/icons/206-labels-off.svg");
+const ICON_SPACE: &[u8] = include_bytes!("../assets/icons/203-space.svg");
+const ICON_MAP_FILE: &[u8] = include_bytes!("../assets/icons/204-map-file.svg");
+
 struct PageRow {
     id: i64,
+    headings: Vec<(u8, String)>,
     parent_id: Option<i64>,
     title: String,
     is_folder: bool,
+    kind: RowKind,
 }
 
 /// Действия над выбранным элементом дерева (кнопки под деревом).
@@ -1285,6 +1404,8 @@ struct PageRow {
 enum TreeAction {
     NewPage,
     NewFolder,
+    NewSpace,
+    NewMap,
     Rename,
     Duplicate,
     ToggleType,
@@ -1319,6 +1440,21 @@ enum PaneKind {
 
 // Сериализуем именно дерево Node: это сохраняет и порядок панелей, и оси/доли
 // каждого разделителя. Внутренние идентификаторы Pane Iced между запусками не нужны.
+/// Латинская буква по физической клавише: сочетания Ctrl+… не зависят от раскладки.
+fn latin_from_physical(physical: &keyboard::key::Physical) -> Option<&'static str> {
+    use keyboard::key::{Code, Physical};
+    let Physical::Code(code) = physical else { return None };
+    Some(match code {
+        Code::KeyA => "a", Code::KeyB => "b", Code::KeyC => "c", Code::KeyD => "d", Code::KeyE => "e",
+        Code::KeyF => "f", Code::KeyG => "g", Code::KeyH => "h", Code::KeyI => "i", Code::KeyJ => "j",
+        Code::KeyK => "k", Code::KeyL => "l", Code::KeyM => "m", Code::KeyN => "n", Code::KeyO => "o",
+        Code::KeyP => "p", Code::KeyQ => "q", Code::KeyR => "r", Code::KeyS => "s", Code::KeyT => "t",
+        Code::KeyU => "u", Code::KeyV => "v", Code::KeyW => "w", Code::KeyX => "x", Code::KeyY => "y",
+        Code::KeyZ => "z",
+        _ => return None,
+    })
+}
+
 fn pane_kind_key(kind: PaneKind) -> &'static str {
     match kind {
         PaneKind::Pages => "pages",
@@ -1416,6 +1552,27 @@ fn collect_pane_ratio_fixes(
 }
 
 /// Не даёт сузить или сплющить панель меньше, чем нужно её содержимому (сверху вниз по дереву).
+/// Ставит разделитель так, чтобы «Мир» (боковая колонка) имел заданную ширину в пикселях.
+fn set_world_width(state: &mut pane_grid::State<PaneKind>, total: f32, wanted: f32) {
+    fn find(node: &pane_grid::Node, state: &pane_grid::State<PaneKind>, width: f32) -> Option<(pane_grid::Split, f32)> {
+        let pane_grid::Node::Split { id, axis, ratio, a, b } = node else { return None };
+        let vertical = matches!(axis, pane_grid::Axis::Vertical);
+        let is_world = |n: &pane_grid::Node| matches!(n, pane_grid::Node::Pane(p) if state.get(*p) == Some(&PaneKind::World));
+        if vertical && is_world(b) {
+            return Some((*id, -width));
+        }
+        if vertical && is_world(a) {
+            return Some((*id, width));
+        }
+        let (wa, wb) = if vertical { (width * ratio, width * (1.0 - ratio)) } else { (width, width) };
+        find(a, state, wa).or_else(|| find(b, state, wb))
+    }
+    if let Some((split, signed)) = find(state.layout(), state, total.max(1.0)) {
+        let share = (wanted / signed.abs().max(1.0)).clamp(0.05, 0.95);
+        state.resize(split, if signed < 0.0 { 1.0 - share } else { share });
+    }
+}
+
 fn sanitize_panes(state: &mut pane_grid::State<PaneKind>, width: f32, height: f32, mins: PaneMins) {
     let mut fixes = Vec::new();
     collect_pane_ratio_fixes(state.layout(), state, width.max(1.0), height.max(1.0), mins, &mut fixes);
@@ -1721,6 +1878,8 @@ struct App {
     link_open: bool,
     /// Открытые страницы (вкладки), по порядку.
     open_tabs: Vec<i64>,
+    active_space: Option<i64>,
+    active_map_file: Option<i64>,
     /// Поле поиска страниц показано (кнопка с лупой рядом с «+»).
     page_search_open: bool,
     /// Полоса переменных сюжета под панелью доски.
@@ -1746,7 +1905,6 @@ struct App {
     world_category_prompt: bool,
     world_category_name: String,
     world_category_edit_id: Option<i64>,
-    confirm_delete_category: Option<i64>,
     world_object_prompt: bool,
     world_create_object_name: String,
     /// Вид объектов: список (true) или карточки (false).
@@ -1797,6 +1955,33 @@ struct App {
     port_from: Option<i64>,
     port_pointer: Option<(f32, f32)>,
     font_grid_open: bool,
+    object_window: bool,
+    object_window_pos: (f32, f32),
+    table_window: bool,
+    color_window: bool,
+    color_accent: bool,
+    hover_page: Option<i64>,
+    dialog_task: Option<Task<Message>>,
+    picked_image: Option<std::path::PathBuf>,
+    font_preview: Option<(Document, DocumentLayout)>,
+    format_window: bool,
+    format_window_pos: (f32, f32),
+    over_pages: bool,
+    /// Перетаскиваемая страница или папка и точка начала.
+    drag_page: Option<(i64, (f32, f32))>,
+    link_window_pos: (f32, f32),
+    /// Страница или объект под указателем: адрес и название.
+    hover_item: Option<(String, String)>,
+    /// Начатое перетаскивание: адрес, название, точка начала.
+    drag_link: Option<(String, String, (f32, f32))>,
+    /// Карточка ссылки: адрес, название, сведения, место.
+    link_hover: Option<(String, String, String, (f32, f32))>,
+    color_window_pos: (f32, f32),
+    color_hsv: (f32, f32, f32),
+    table_window_pos: (f32, f32),
+    table_size: (usize, usize),
+    /// Перетаскиваемое окно и смещение курсора от его угла.
+    float_drag: Option<(FloatKind, Option<(f32, f32)>)>,
     font_pos: (f32, f32),
     selected_edge: Option<i64>,
     card_edit: Option<CardEdit>,
@@ -1818,8 +2003,6 @@ struct App {
     expanded: HashSet<i64>,
     tree_selected: Option<i64>,
     rename_text: String,
-    /// Элемент, который ждёт второго нажатия «Удалить».
-    confirm_delete: Option<i64>,
     /// Раздел «Мир» вместо дерева страниц.
     world_mode: bool,
     categories: Vec<Category>,
@@ -1857,7 +2040,8 @@ impl App {
         let show_pages = initial_settings.pages_visible;
         let show_world = initial_settings.world_visible;
         let pages_w = initial_settings.pages_width.clamp(240.0, 300.0);
-        let world_w = initial_settings.world_width.clamp(460.0, 480.0);
+        // Стартовая ширина «Мира»: плитки помещаются в две колонки.
+        let world_w: f32 = 480.0;
         let status = "Откройте или создайте проект".to_string();
         // Базовая раскладка PaneGrid соответствует сохранённым ширинам боковых панелей.
         // Она остаётся отдельным состоянием от fallback-компоновки для скрытых панелей.
@@ -1882,11 +2066,12 @@ impl App {
             .unwrap_or(default_pane_layout);
         let panes = pane_grid::State::with_configuration(pane_configuration);
         let (_, open_main_window) = iced::window::open(iced::window::Settings {
-            size: iced::Size::new(1600.0, 900.0),
+            size: iced::Size::new(1360.0, 900.0),
             min_size: Some(iced::Size::new(1360.0, 800.0)),
             ..Default::default()
         });
-        (App { editor, graph_view: false, graph_cards: Vec::new(), graph_edges: Vec::new(), graph_image_handles: HashMap::new(), drag: None, port_from: None, port_pointer: None, font_grid_open: false, font_pos: (0.0, 0.0), selected_edge: None, card_edit: None, edge_edit: None, flow_report: None, modifiers: iced::keyboard::Modifiers::default(), board_multi: HashSet::new(), board_band: None, map_multi: HashSet::new(), cursor_pos: (0.0, 0.0), ctx_pos: (0.0, 0.0), selected: None, link_mode: false, link_from: None, layout, goal_x: None, image_handles, map_view: false, map: MapData::default(), map_drag: None, map_selected: None, map_connection_selected: None, map_connection_title: String::new(), map_connection_source: String::new(), map_connection_target: String::new(), map_connection_world_object: String::new(), map_connection_color_input: String::new(), map_world_object_names: HashMap::new(), map_marker_color_input: String::new(), map_offset: (0.0, 0.0), map_link_mode: false, map_link_from: None, map_drawing_mode: false, map_drawing_points: Vec::new(), map_rename_text: String::new(), map_image_handles: HashMap::new(), map_image_sizes: HashMap::new(), pages: Vec::new(), expanded: HashSet::new(), tree_selected: None, rename_text: String::new(), confirm_delete: None, menu_open: None, settings: initial_settings, show_pages, show_world, ctx: None, board_zoom: 1.0, graph_offset: (0.0, 0.0), graph_pan_last: None, map_zoom: 1.0, link_input: String::new(), link_open: false, open_tabs: Vec::new(), page_search_open: false, world_search_open: false, world_category_prompt: false, world_category_name: String::new(), world_category_edit_id: None, confirm_delete_category: None, world_object_prompt: false, world_create_object_name: String::new(), world_list_view: true, pages_w, world_w, window_w: 1600.0, window_h: 900.0, drag_split: None, panes, main_window_id: None, detached_windows: HashMap::new(), detached_kinds: HashSet::new(), saved_panel_layout: None, pending_detach: None, pending_detach_queue: VecDeque::new(), detached_position_dirty_since: None, vars_open: false, dialogue_import_open: false, dialogue_import_title: String::from("Новый диалог"), dialogue_import_purpose: String::new(), dialogue_import_script: text_editor::Content::new(), browser_open: false, map_marker_search: String::new(), map_labels_visible: false, variables: Vec::new(), var_name: String::new(), var_type: String::from("boolean"), var_initial: String::new(), var_description: String::new(), var_edit_id: None, search: String::new(), object_search: String::new(), world_mode: false, categories: Vec::new(), selected_category: None, objects: Vec::new(), selected_object: None, object_name: String::new(), object_short: String::new(), object_desc: String::new(), object_extra_json: text_editor::Content::with_text("{}"), object_typed_values: HashMap::new(), object_images: HashMap::new(), project: None, status, editor_dirty_since: None, object_dirty_since: None, card_dirty_since: None }, open_main_window.map(Message::MainWindowOpened))
+        let world_gallery = initial_settings.world_gallery;
+        (App { editor, graph_view: false, graph_cards: Vec::new(), graph_edges: Vec::new(), graph_image_handles: HashMap::new(), drag: None, port_from: None, port_pointer: None, font_grid_open: false, object_window: false, object_window_pos: (360.0, 90.0), table_window: false, color_window: false, color_accent: false, dialog_task: None, picked_image: None, font_preview: None, format_window: false, format_window_pos: (480.0, 140.0), hover_page: None, over_pages: false, drag_page: None, link_window_pos: (380.0, 160.0), hover_item: None, drag_link: None, link_hover: None, color_window_pos: (460.0, 120.0), color_hsv: (0.0, 0.8, 0.9), table_window_pos: (420.0, 140.0), table_size: (3, 3), float_drag: None, font_pos: (0.0, 0.0), selected_edge: None, card_edit: None, edge_edit: None, flow_report: None, modifiers: iced::keyboard::Modifiers::default(), board_multi: HashSet::new(), board_band: None, map_multi: HashSet::new(), cursor_pos: (0.0, 0.0), ctx_pos: (0.0, 0.0), selected: None, link_mode: false, link_from: None, layout, goal_x: None, image_handles, map_view: false, map: MapData::default(), map_drag: None, map_selected: None, map_connection_selected: None, map_connection_title: String::new(), map_connection_source: String::new(), map_connection_target: String::new(), map_connection_world_object: String::new(), map_connection_color_input: String::new(), map_world_object_names: HashMap::new(), map_marker_color_input: String::new(), map_offset: (0.0, 0.0), map_link_mode: false, map_link_from: None, map_drawing_mode: false, map_drawing_points: Vec::new(), map_rename_text: String::new(), map_image_handles: HashMap::new(), map_image_sizes: HashMap::new(), pages: Vec::new(), expanded: HashSet::new(), tree_selected: None, rename_text: String::new(), menu_open: None, settings: initial_settings, show_pages, show_world, ctx: None, board_zoom: 1.0, graph_offset: (0.0, 0.0), graph_pan_last: None, map_zoom: 1.0, link_input: String::new(), link_open: false, open_tabs: Vec::new(), active_space: None, active_map_file: None, page_search_open: false, world_search_open: false, world_category_prompt: false, world_category_name: String::new(), world_category_edit_id: None, world_object_prompt: false, world_create_object_name: String::new(), world_list_view: world_gallery, pages_w, world_w, window_w: 1360.0, window_h: 900.0, drag_split: None, panes, main_window_id: None, detached_windows: HashMap::new(), detached_kinds: HashSet::new(), saved_panel_layout: None, pending_detach: None, pending_detach_queue: VecDeque::new(), detached_position_dirty_since: None, vars_open: false, dialogue_import_open: false, dialogue_import_title: String::from("Новый диалог"), dialogue_import_purpose: String::new(), dialogue_import_script: text_editor::Content::new(), browser_open: false, map_marker_search: String::new(), map_labels_visible: false, variables: Vec::new(), var_name: String::new(), var_type: String::from("boolean"), var_initial: String::new(), var_description: String::new(), var_edit_id: None, search: String::new(), object_search: String::new(), world_mode: false, categories: Vec::new(), selected_category: None, objects: Vec::new(), selected_object: None, object_name: String::new(), object_short: String::new(), object_desc: String::new(), object_extra_json: text_editor::Content::with_text("{}"), object_typed_values: HashMap::new(), object_images: HashMap::new(), project: None, status, editor_dirty_since: None, object_dirty_since: None, card_dirty_since: None }, open_main_window.map(Message::MainWindowOpened))
     }
 
     /// Сохраняет только итоговое состояние панелей, а не каждый кадр перетаскивания.
@@ -1894,7 +2079,7 @@ impl App {
         self.settings.pages_visible = self.show_pages;
         self.settings.world_visible = self.show_world;
         self.settings.pages_width = self.pages_w.clamp(240.0, 300.0);
-        self.settings.world_width = self.world_w.clamp(460.0, 480.0);
+        self.settings.world_width = self.world_w.clamp(WORLD_MIN_W, 480.0);
         if self.detached_kinds.is_empty() {
             self.settings.panel_layout = pane_layout_to_json(&self.panes);
         }
@@ -1961,7 +2146,7 @@ impl App {
     fn side_widths(&self) -> (f32, f32) {
         let pages = if self.pages_visible() { self.pages_w.clamp(240.0, 300.0) } else { 0.0 };
         let world = if self.world_visible() {
-            self.world_w.clamp(460.0, 480.0)
+            self.world_w.clamp(WORLD_MIN_W, 480.0)
         } else {
             0.0
         };
@@ -2011,9 +2196,7 @@ impl App {
         let world = (widest_category + 160.0 + 8.0).max(Self::ui_text_w("+ Категория", FONT_UI) + 20.0 + 60.0 + 16.0);
         // Карточки объектов рассчитаны под ширину «Мира» (картинки с фиксированным размером):
         // уже этой ширины панель не сужается, иначе картинки уменьшаются.
-        let card_width = self.side_widths().1.max(360.0);
-        let gallery = self.world_list_view && card_width >= WORLD_CARD_BREAKPOINT;
-        let world = if gallery { world.max(card_width + 16.0) } else { world };
+        let gallery = self.world_list_view;
         // Высоты: заголовок панели, строка кнопок и хотя бы одна карточка/строка содержимого.
         let image_h: f32 = 112.0 * 1.36;
         let world_h: f32 = if gallery { 36.0 + 24.0 + 36.0 + 8.0 + image_h + 49.0 + 16.0 } else { 36.0 + 24.0 + 36.0 + 8.0 + 90.0 + 16.0 };
@@ -2042,8 +2225,16 @@ impl App {
         (self.window_w - pages - gutter(pages) - world - gutter(world)).max(EDITOR_MIN_W)
     }
 
+    fn page_format(&self) -> usize {
+        self.project.as_ref()
+            .and_then(|p| p.db.get_project_setting("page_format").ok().flatten())
+            .and_then(|v| v.as_u64())
+            .map_or(0, |v| (v as usize).min(PAGE_FORMATS.len() - 1))
+    }
+
     fn layout_config(&self) -> LayoutConfig {
-        LayoutConfig::default()
+        let (_, page_width, page_height, margin) = PAGE_FORMATS[self.page_format()];
+        LayoutConfig { page_width, page_height, margin, ..LayoutConfig::default() }
     }
 
     fn relayout(&mut self) {
@@ -2051,6 +2242,29 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_message(message);
+        match self.dialog_task.take() {
+            Some(dialog) => Task::batch([task, dialog]),
+            None => task,
+        }
+    }
+
+    /// Выбор картинки в отдельном потоке: синхронный проводник вешал окно.
+    /// Первый вызов открывает диалог, после выбора `retry` повторяется и получает путь.
+    fn ask_image(&mut self, retry: Message) -> Option<PathBuf> {
+        if let Some(path) = self.picked_image.take() {
+            return Some(path);
+        }
+        let dialog = rfd::AsyncFileDialog::new()
+            .add_filter("Изображения", &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
+            .pick_file();
+        self.dialog_task = Some(Task::perform(dialog, move |file| {
+            Message::ImagePicked(Box::new(retry.clone()), file.map(|f| f.path().to_path_buf()))
+        }));
+        None
+    }
+
+    fn update_message(&mut self, message: Message) -> Task<Message> {
         // Не сериализуем документ на каждом кадре/движении мыши: снимки нужны только
         // для сообщений, которые действительно могут изменить соответствующий редактор.
         let track_editor = matches!(&message,
@@ -2059,9 +2273,9 @@ impl App {
                 Tool::Bullet | Tool::Numbered | Tool::AlignLeft | Tool::AlignCenter | Tool::AlignRight |
                 Tool::Quote | Tool::Bigger | Tool::Smaller | Tool::PageBreak | Tool::Table | Tool::Image |
                 Tool::TableAddRow | Tool::TableAddCol | Tool::TableDelRow | Tool::TableDelCol | Tool::LinkInsertNow) |
-            Message::LinkPagePicked(_) | Message::ColorPicked(_) | Message::FontPicked(_) |
+            Message::LinkPagePicked(_) | Message::ColorSet(_) | Message::EditorDelete | Message::DropLink { .. } | Message::FontPicked(_) |
             Message::FontGridPicked(_) | Message::SizePicked(_) | Message::AlignPicked(_) |
-            Message::ListPicked(_) | Message::StylePicked(_) |
+            Message::ListPicked(_) | Message::StylePicked(_) | Message::TableInsert(..) |
             Message::CtxAction(CtxAction::EditorUndo | CtxAction::EditorRedo | CtxAction::EditorPageBreak |
                 CtxAction::TableAddRow | CtxAction::TableAddCol | CtxAction::TableDelRow |
                 CtxAction::TableDelCol | CtxAction::ImageDelete | CtxAction::ImageReplace, _)
@@ -2095,7 +2309,10 @@ impl App {
             }
             Message::Key(window_id, key, modifiers, text) => {
                 if self.main_window_id == Some(window_id) {
-                    self.on_key(key, modifiers, text);
+                    match self.clipboard_shortcut(&key, &modifiers) {
+                        Some(task) => clip_task = task,
+                        None => self.on_key(key, modifiers, text),
+                    }
                 }
             }
             Message::Tool(tool) => self.apply_tool(tool),
@@ -2275,6 +2492,12 @@ impl App {
             Message::MapOpenWorldObject(id) => { self.ctx = None; self.open_world_object_from_map(id); },
             Message::MapAddMarkerAt { x, y } => { self.ctx = None; self.add_marker_at(x, y); },
             Message::MapClusterPress { ids } => self.map_cluster_press(ids),
+            Message::MapDeleteGroup(ids) => {
+                self.ctx = None;
+                self.map_selected = None;
+                self.map_multi = ids.into_iter().collect();
+                self.delete_map_selection();
+            }
             Message::MapMove { x, y } => self.map_move(x, y),
             Message::MapRelease => self.map_release(),
             Message::MapPan { dx, dy } => { self.map_offset = map_pan_offset(self.map_offset, (dx, dy)); },
@@ -2308,7 +2531,38 @@ impl App {
             Message::RenameInput(value) => self.rename_text = value,
             Message::ToggleWorld => self.toggle_world(),
             Message::CategorySelect(id) => self.select_category(id),
-            Message::ObjectSelect(id) => self.select_object(id),
+            Message::ObjectSelect(id) => {
+                self.select_object(id);
+                self.object_window = self.selected_object == Some(id);
+            }
+            Message::ObjectWindowClose => {
+                if self.object_dirty_since.is_none() || self.save_world_object_now(true) {
+                    self.object_window = false;
+                }
+            }
+            Message::TableWindowClose => self.table_window = false,
+            Message::TableSize(rows, cols) => self.table_size = (rows.clamp(1, 30), cols.clamp(1, 20)),
+            Message::TableInsert(rows, cols) => {
+                self.editor.insert_table(rows, cols);
+                self.table_window = false;
+            }
+            Message::FloatGrab(kind) => self.float_drag = Some((kind, None)),
+            Message::FloatDrop => self.float_drag = None,
+            Message::FloatMove(point) => {
+                if let Some((kind, grab)) = self.float_drag {
+                    let max = ((self.window_w - 80.0).max(0.0), (self.window_h - 40.0).max(0.0));
+                    let pos = match kind {
+                        FloatKind::Object => &mut self.object_window_pos,
+                        FloatKind::Table => &mut self.table_window_pos,
+                        FloatKind::Color => &mut self.color_window_pos,
+                        FloatKind::Link => &mut self.link_window_pos,
+                        FloatKind::Format => &mut self.format_window_pos,
+                    };
+                    let (dx, dy) = grab.unwrap_or((point.x - pos.0, point.y - pos.1));
+                    *pos = ((point.x - dx).clamp(0.0, max.0), (point.y - dy).clamp(0.0, max.1));
+                    self.float_drag = Some((kind, Some((dx, dy))));
+                }
+            }
             Message::WorldAction(action) => self.world_action(action),
             Message::ObjectNameInput(value) => self.object_name = value,
             Message::ObjectShortInput(value) => self.object_short = value,
@@ -2344,6 +2598,7 @@ impl App {
                     "Заголовок 1" => Some(1),
                     "Заголовок 2" => Some(2),
                     "Заголовок 3" => Some(3),
+                    "Заголовок 4" => Some(4),
                     _ => None,
                 };
                 self.editor.set_heading(level);
@@ -2356,6 +2611,7 @@ impl App {
             }
             Message::CloseFontGrid => self.font_grid_open = false,
             Message::FontGridPicked(name) => {
+                self.font_preview = None;
                 self.font_grid_open = false;
                 self.editor.set_font_family(Some(name.as_str()));
             }
@@ -2459,7 +2715,6 @@ impl App {
                 self.world_object_prompt = false;
                 self.world_category_name.clear();
                 self.world_category_edit_id = None;
-                self.confirm_delete_category = None;
                 self.world_create_object_name.clear();
             }
             Message::AccentPicked(value) => {
@@ -2467,7 +2722,11 @@ impl App {
                 set_accent(value);
                 self.settings.save();
             }
-            Message::SetWorldView(list) => self.world_list_view = list,
+            Message::SetWorldView(list) => {
+                self.world_list_view = list;
+                self.settings.world_gallery = list;
+                self.settings.save();
+            }
             Message::SetToolPosition(position) => {
                 if matches!(position.as_str(), "top" | "bottom") {
                     self.settings.tools_position = position;
@@ -2481,6 +2740,8 @@ impl App {
             }
             Message::MainWindowOpened(id) => {
                 self.main_window_id = Some(id);
+                set_world_width(&mut self.panes, self.window_w, self.world_w);
+                self.fix_pane_sizes(self.window_w);
                 // Если проект был загружен до получения события открытия окна,
                 // восстановление всё равно запускается здесь.
                 self.queue_detached_restore_for_project();
@@ -2600,6 +2861,9 @@ impl App {
             Message::PaneResized(event) => {
                 self.panes.resize(event.split, event.ratio);
                 self.fix_pane_sizes(self.window_w);
+                if let Some(width) = self.pane_width(PaneKind::World) {
+                    self.world_w = width.clamp(WORLD_MIN_W, 480.0);
+                }
                 if self.detached_kinds.is_empty() {
                     self.settings.panel_layout = pane_layout_to_json(&self.panes);
                     self.settings.save();
@@ -2607,6 +2871,8 @@ impl App {
             }
             Message::SplitStart(which) => self.drag_split = Some(which),
             Message::SplitEnd(window_id) => {
+                self.drag_link = None;
+                self.drop_page();
                 if self.main_window_id == Some(window_id) {
                     self.drag_split = None;
                     self.persist_panel_layout();
@@ -2627,9 +2893,10 @@ impl App {
                 if self.main_window_id == Some(window_id) {
                     // Боковые панели сохраняют заданную ширину; свободное место получает редактор.
                     self.pages_w = self.pages_w.clamp(220.0, 300.0);
-                    self.world_w = self.world_w.clamp(420.0, 460.0);
+                    self.world_w = self.world_w.clamp(WORLD_MIN_W, 480.0);
                     self.window_w = width;
                     self.window_h = height;
+                    set_world_width(&mut self.panes, width, self.world_w);
                     self.fix_pane_sizes(width);
                 } else if let Some(key) = self.detached_windows.get(&window_id).and_then(|window| detached_window_key(&window.panes)) {
                         if !self.settings.detached_sizes.is_object() {
@@ -2642,8 +2909,8 @@ impl App {
             Message::SplitMove(x) => match self.drag_split {
                 Some(Split::Pages) => self.pages_w = x.clamp(240.0, 300.0),
                 Some(Split::World) => {
-                    let max = (self.window_w - self.pages_w - EDITOR_MIN_W - 12.0).max(460.0).min(480.0);
-                    self.world_w = (self.window_w - x - 6.0).clamp(460.0, max);
+                    let max = (self.window_w - self.pages_w - EDITOR_MIN_W - 12.0).max(WORLD_MIN_W).min(480.0);
+                    self.world_w = (self.window_w - x - 6.0).clamp(WORLD_MIN_W, max);
                 }
                 None => {}
             },
@@ -2657,9 +2924,11 @@ impl App {
             Message::TogglePageSearch => self.page_search_open = !self.page_search_open,
             Message::SelectTab(id) => self.select_page(id),
             Message::CloseTab(id) => {
+                let was_active = self.active_file() == Some(id);
                 self.open_tabs.retain(|t| *t != id);
-                if self.project.as_ref().map(|p| p.page_id) == Some(id) {
-                    if let Some(next) = self.open_tabs.last().copied() {
+                if was_active {
+                    let kind = self.mode_kind();
+                    if let Some(next) = self.open_tabs.iter().rev().copied().find(|t| self.row_kind(*t) == Some(kind)) {
                         self.select_page(next);
                     }
                 }
@@ -2748,15 +3017,134 @@ impl App {
                 self.load_vars();
             }
             Message::LinkPagePicked(title) => {
-                let found = self.pages.iter().find(|r| r.title == title && !r.is_folder).map(|r| r.id);
+                let found = self.pages.iter().find(|r| r.title == title && r.kind == RowKind::Page).map(|r| r.id);
                 if let Some(id) = found {
                     self.editor.insert_link(&format!("writerworld-page://{id}"), &title);
                     self.link_open = false;
                 }
             }
-            Message::ColorPicked(name) => {
-                let color = color_value(&name);
-                self.editor.set_color(color.as_deref());
+            Message::ColorWindow(open) => {
+                self.color_window = open;
+                self.color_accent = false;
+            }
+            Message::AccentWindow => {
+                self.menu_open = None;
+                self.color_window = true;
+                self.color_accent = true;
+            }
+            Message::ColorWheel(h, s) => {
+                self.color_hsv.0 = h;
+                self.color_hsv.1 = s;
+            }
+            Message::ColorValue(v) => self.color_hsv.2 = v,
+            Message::ColorSet(color) => {
+                if self.color_accent {
+                    let value = color.and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()).unwrap_or(0x4D5134);
+                    self.settings.accent = value;
+                    set_accent(value);
+                    self.settings.save();
+                } else {
+                    self.editor.set_color(color.as_deref());
+                }
+            }
+            Message::PagesPlus => {
+                self.ctx_pos = self.cursor_pos;
+                self.ctx = Some(CtxMenu::PagesEmpty);
+            }
+            Message::EditorDelete => {
+                self.ctx = None;
+                self.editor.delete_selection();
+            }
+            Message::HoverItem(item) => self.hover_item = item,
+            Message::ImagePicked(retry, path) => {
+                if path.is_some() {
+                    self.picked_image = path;
+                    let task = self.update_message(*retry);
+                    self.picked_image = None;
+                    return task;
+                }
+            }
+            Message::FontPreview(name) => {
+                self.font_preview = self.editor.selection_range().map(|(start, end)| {
+                    let mut copy = Editor::new(self.editor.document().clone());
+                    copy.set_cursor(start, false);
+                    copy.set_cursor(end, true);
+                    copy.set_font_family(Some(name.as_str()));
+                    let doc = copy.document().clone();
+                    let layout = DocumentLayout::compute(&doc, self.layout_config(), &measurer());
+                    (doc, layout)
+                });
+            }
+            Message::PageZoom(step) => {
+                let current = page_zoom_percent();
+                let next = if step == 0 { 100 } else { (current + step).clamp(50, 200) };
+                PAGE_ZOOM.store(next as u32, std::sync::atomic::Ordering::Relaxed);
+            }
+            Message::FontPreviewEnd => self.font_preview = None,
+            Message::FormatWindow(open) => self.format_window = open,
+            Message::PageFormat(index) => {
+                if let Some(project) = &self.project {
+                    if let Err(error) = project.db.set_project_setting("page_format", &json!(index)) {
+                        self.status = error.to_string();
+                    }
+                }
+                self.format_window = false;
+                self.relayout();
+            }
+            Message::HoverPage(id) => self.hover_page = Some(id),
+            Message::LeavePage(id) => {
+                if self.hover_page == Some(id) {
+                    self.hover_page = None;
+                }
+            }
+            Message::HoverPages(over) => self.over_pages = over,
+            Message::PointerDown => {
+                self.drag_page = self.hover_page.map(|id| (id, self.cursor_pos));
+                self.link_hover = None;
+                self.drag_link = self.hover_item.clone().map(|(url, title)| (url, title, self.cursor_pos));
+            }
+            Message::DropLink { page, x, y } => {
+                if let Some((url, title, from)) = self.drag_link.take() {
+                    if (self.cursor_pos.0 - from.0).abs() + (self.cursor_pos.1 - from.1).abs() > 8.0 {
+                        if let Some(pos) = self.layout.position_at(self.editor.document(), &measurer(), page, x, y) {
+                            if self.editor.inside_link(pos) {
+                                self.status = "Нельзя вставить ссылку внутрь другой ссылки".into();
+                                return Task::none();
+                            }
+                            self.editor.set_cursor(pos, false);
+                            let color = self.link_color(&url);
+                            self.editor.insert_link(&url, &title);
+                            if let Some(color) = color {
+                                self.editor.color_last_link(title.chars().count(), color);
+                            }
+                        }
+                    }
+                }
+            }
+            Message::LinkHover(url) => {
+                self.link_hover = url.map(|url| {
+                    let (title, info) = self.link_info(&url);
+                    (url, title, info, self.cursor_pos)
+                });
+            }
+            Message::ChapterOpen(id, index) => {
+                if self.project.as_ref().map(|p| p.page_id) != Some(id) {
+                    self.tree_select(id);
+                }
+                if self.project.as_ref().map(|p| p.page_id) == Some(id) {
+                    self.graph_view = false;
+                    self.map_view = false;
+                    let block = heading_blocks(self.editor.document()).get(index).map(|h| h.0);
+                    if let Some(block) = block {
+                        let pos = writer_world_core::editor::Position { block, offset: 0 };
+                        self.editor.set_cursor(pos, false);
+                        self.relayout();
+                        if let Some(c) = self.layout.caret(self.editor.document(), &measurer(), pos) {
+                            let y = PAGE_TOP_GAP + c.page as f32 * (self.layout.config.page_height * page_zoom() + SCREEN_GAP) + c.y * page_zoom() - 40.0;
+                            clip_task = scrollable::scroll_to(scrollable::Id::new("editor"), scrollable::AbsoluteOffset { x: 0.0, y: y.max(0.0) });
+                        }
+                    }
+                }
             }
             Message::OpenRecent(index) => {
                 if let Some(path) = self.settings.recent.get(index).cloned() {
@@ -2843,7 +3231,7 @@ impl App {
                 self.editor.set_font_size(size);
             }
             Tool::PageBreak => self.editor.insert_page_break(),
-            Tool::Table => self.editor.insert_table(3, 3),
+            Tool::Table => self.table_window = true,
             Tool::New => self.new_project(),
             Tool::Open => self.open_project(),
             Tool::Save => { let _ = self.save_all_now(); },
@@ -3009,9 +3397,7 @@ impl App {
                 };
             }
             Tool::Image => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Изображения", &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
-                    .pick_file()
+                if let Some(path) = self.ask_image(Message::Tool(Tool::Image))
                 {
                     if let Ok((source_width, source_height)) = image::image_dimensions(&path) {
                         let max_width = (A4_WIDTH_PX - 2 * writer_world_core::a4_layout::A4_PAGE_MARGIN_PX) as f32;
@@ -3039,6 +3425,32 @@ impl App {
         self.goal_x = None;
     }
 
+    /// Ctrl+C / Ctrl+X / Ctrl+V в редакторе: буфер обмена системы. None — клавиша не наша.
+    fn clipboard_shortcut(&mut self, key: &Key, modifiers: &Modifiers) -> Option<Task<Message>> {
+        let ctrl = modifiers.command() || modifiers.control();
+        if !ctrl || modifiers.alt() || self.active_tab() != TabKind::Editor || self.editor.in_cell() {
+            return None;
+        }
+        let Key::Character(c) = key else { return None };
+        match c.to_lowercase().as_str() {
+            "c" => {
+                let selected = self.editor.selected_text();
+                Some(if selected.is_empty() { Task::none() } else { iced::clipboard::write(selected) })
+            }
+            "x" => {
+                let selected = self.editor.selected_text();
+                if selected.is_empty() {
+                    return Some(Task::none());
+                }
+                self.editor.delete_selection();
+                self.goal_x = None;
+                Some(iced::clipboard::write(selected))
+            }
+            "v" => Some(iced::clipboard::read().map(Message::EditorPasteText)),
+            _ => None,
+        }
+    }
+
     fn on_key(&mut self, key: Key, modifiers: Modifiers, text: Option<String>) {
         let shift = modifiers.shift();
         let ctrl = modifiers.command() || modifiers.control();
@@ -3064,10 +3476,45 @@ impl App {
             }
         }
 
+        // Общие сочетания приложения: работают на любой вкладке.
+        if ctrl && !modifiers.alt() {
+            if let Key::Character(c) = &key {
+                let lower = c.to_lowercase();
+                let handled = match lower.as_str() {
+                    "s" => { let _ = self.save_all_now(); true }
+                    "n" if self.project.is_some() && !shift => { self.tree_create(false); true }
+                    "n" => { self.new_project(); true }
+                    "o" => { self.open_project(); true }
+                    "f" if self.project.is_some() => { self.page_search_open = !self.page_search_open; true }
+                    "q" => { self.apply_tool(Tool::Quit); true }
+                    _ => false,
+                };
+                if handled {
+                    self.goal_x = None;
+                    return;
+                }
+            }
+        }
+
         if ctrl {
             match &key {
                 Key::Named(Named::ArrowLeft) => self.editor.move_word_left(shift),
                 Key::Named(Named::ArrowRight) => self.editor.move_word_right(shift),
+                Key::Named(Named::Home) => self.editor.move_to_document_start(shift),
+                Key::Named(Named::End) => self.editor.move_to_document_end(shift),
+                // Ctrl+Backspace / Ctrl+Delete: удалить слово слева / справа (или выделенное).
+                Key::Named(Named::Backspace) => {
+                    if self.editor.selection_range().is_none() {
+                        self.editor.move_word_left(true);
+                    }
+                    self.editor.delete_selection();
+                }
+                Key::Named(Named::Delete) => {
+                    if self.editor.selection_range().is_none() {
+                        self.editor.move_word_right(true);
+                    }
+                    self.editor.delete_selection();
+                }
                 Key::Character(c) => match c.to_lowercase().as_str() {
                     "b" => self.editor.toggle_bold(),
                     "i" => self.editor.toggle_italic(),
@@ -3193,7 +3640,7 @@ impl App {
             }
         };
         let first_page = match db.list_pages() {
-            Ok(pages) => pages.into_iter().find(|p| p.node_type == "page"),
+            Ok(pages) => pages.into_iter().find(|p| p.node_type == "page" && !p.content.starts_with("ww:")),
             Err(e) => {
                 self.status = format!("Ошибка чтения проекта: {e}");
                 return;
@@ -3207,6 +3654,9 @@ impl App {
         self.editor_dirty_since = None;
         self.image_handles = self.collect_handles();
         self.status = format!("Открыто: {}", page.title);
+        self.open_tabs.clear();
+        self.active_space = None;
+        self.active_map_file = None;
         self.project = Some(OpenProject { db, page_id: page.id });
         self.card_edit = None;
         self.selected_object = None;
@@ -3248,9 +3698,14 @@ impl App {
         self.editor_dirty_since = None;
         self.image_handles = self.collect_handles();
         self.status = format!("Создан проект: {}", path.display());
+        self.open_tabs.clear();
+        self.active_space = None;
+        self.active_map_file = None;
         self.project = Some(OpenProject { db, page_id });
         self.card_edit = None;
         self.selected_object = None;
+        self.format_window = true;
+        self.relayout();
         self.object_dirty_since = None;
         self.clear_object_fields();
         self.refresh_pages();
@@ -3272,6 +3727,8 @@ impl App {
         match project.db.update_page(project.page_id, &patch) {
             Ok(()) => {
                 self.editor_dirty_since = None;
+                // Обновляем заголовки глав в дереве для этой страницы и остальных файлов.
+                self.refresh_pages();
                 self.status = "Сохранено".to_string();
                 true
             }
@@ -3322,6 +3779,8 @@ impl App {
         match project.db.update_page(project.page_id, &patch) {
             Ok(()) => {
                 self.editor_dirty_since = None;
+                // Кэш глав в боковой панели должен обновляться и без переключения файла.
+                self.refresh_pages();
                 self.status = "Изменения страницы сохранены автоматически".to_string();
             }
             Err(e) => { self.editor_dirty_since = Some(Instant::now()); self.status = format!("Ошибка автосохранения страницы: {e}"); },
@@ -3734,9 +4193,7 @@ impl App {
             self.status = "Поставьте курсор сразу после картинки".to_string();
             return;
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Изображения", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
-            .pick_file()
+        let Some(path) = self.ask_image(Message::CtxAction(CtxAction::ImageReplace, 0))
         else {
             return;
         };
@@ -3817,6 +4274,7 @@ impl App {
     }
 
     fn load_graph(&mut self) {
+        self.ensure_file(RowKind::Space);
         let Some(project) = &self.project else {
             self.status = "Сначала откройте или создайте проект".to_string();
             return;
@@ -4270,6 +4728,7 @@ impl App {
     }
 
     fn load_map(&mut self) {
+        self.ensure_file(RowKind::Map);
         let Some(project) = &self.project else {
             self.status = "Сначала откройте или создайте проект".to_string();
             return;
@@ -4308,9 +4767,7 @@ impl App {
     }
 
     fn choose_map_background(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Изображения карты", &["png", "jpg", "jpeg", "bmp", "webp"])
-            .pick_file() else { return; };
+        let Some(path) = self.ask_image(Message::MapChooseBackground) else { return; };
         let stored = match self.project.as_ref().map(|p| p.db.add_asset(&path)) {
             Some(Ok(value)) => value,
             Some(Err(e)) => { self.status = format!("Не удалось добавить фон карты: {e}"); return; },
@@ -4331,9 +4788,7 @@ impl App {
 
     fn choose_selected_marker_image(&mut self) {
         let Some(id) = self.map_selected.clone() else { self.status = "Сначала выберите метку".to_string(); return; };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Изображения", &["png", "jpg", "jpeg", "bmp", "webp", "gif"])
-            .pick_file() else { return; };
+        let Some(path) = self.ask_image(Message::MapChooseMarkerImage) else { return; };
         match image::image_dimensions(&path) {
             Ok((width, height)) if width > 0 && height > 0 => {},
             Ok(_) => { self.status = "Изображение метки имеет нулевой размер".to_string(); return; },
@@ -4890,8 +5345,13 @@ impl App {
                 .map(|p| PageRow {
                     id: p.id,
                     parent_id: p.parent_id,
+                    headings: heading_blocks(&Document::from_html(&p.content)).into_iter().map(|h| (h.1, h.2)).collect(),
                     title: p.title,
                     is_folder: p.node_type == "folder",
+                    kind: if p.node_type == "folder" { RowKind::Folder }
+                        else if p.content.starts_with(SPACE_MARK) { RowKind::Space }
+                        else if p.content.starts_with(MAP_MARK) { RowKind::Map }
+                        else { RowKind::Page },
                 })
                 .collect();
         }
@@ -4919,6 +5379,36 @@ impl App {
 
     /// Строки дерева в порядке показа; содержимое закрытых папок скрыто.
     /// Строки для боковой панели: при поиске — плоский список подходящих страниц.
+    /// Отпустили перетаскиваемую страницу: в папку, рядом с файлом или в корень.
+    fn drop_page(&mut self) {
+        let Some((id, from)) = self.drag_page.take() else { return };
+        if (self.cursor_pos.0 - from.0).abs() + (self.cursor_pos.1 - from.1).abs() <= 8.0 || !self.over_pages {
+            return;
+        }
+        let target = self.hover_page;
+        if target == Some(id) {
+            return;
+        }
+        let Some(project) = self.project.as_ref() else { return };
+        let parent = match target {
+            Some(t) => match project.db.get_page(t) {
+                Ok(Some(page)) if page.node_type == "folder" => Some(t),
+                Ok(Some(page)) => page.parent_id,
+                _ => return,
+            },
+            None => None,
+        };
+        match project.db.move_page(id, parent, None) {
+            Ok(()) => {
+                if let Some(parent) = parent {
+                    self.expanded.insert(parent);
+                }
+                self.refresh_pages();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
     fn sidebar_rows(&self) -> Vec<(usize, &PageRow)> {
         if self.search.trim().is_empty() {
             self.visible_rows()
@@ -5063,7 +5553,6 @@ impl App {
 
     fn tree_select(&mut self, id: i64) {
         self.tree_selected = Some(id);
-        self.confirm_delete = None;
         let Some(row) = self.pages.iter().find(|r| r.id == id) else {
             return;
         };
@@ -5074,7 +5563,11 @@ impl App {
                 self.expanded.insert(id);
             }
         } else {
+            if self.row_kind(id) == Some(RowKind::Page) {
+                self.show_tab(TabKind::Editor);
+            }
             self.select_page(id);
+            self.refresh_pages();
         }
     }
 
@@ -5082,6 +5575,16 @@ impl App {
         match action {
             TreeAction::NewPage => self.tree_create(false),
             TreeAction::NewFolder => self.tree_create(true),
+            TreeAction::NewSpace | TreeAction::NewMap => {
+                let kind = if matches!(action, TreeAction::NewSpace) { RowKind::Space } else { RowKind::Map };
+                let parent = self.target_parent();
+                if let Some(id) = self.create_file(kind, parent) {
+                    if let Some(parent) = parent { self.expanded.insert(parent); }
+                    self.tree_selected = Some(id);
+                    self.rename_text = self.row_title(id);
+                    self.open_file(id);
+                }
+            }
             TreeAction::Rename => self.tree_rename(),
             TreeAction::Duplicate => self.tree_duplicate(),
             TreeAction::ToggleType => self.tree_toggle_type(),
@@ -5197,18 +5700,12 @@ impl App {
         }
     }
 
-    /// Первое нажатие просит подтверждение, второе удаляет.
+    /// Удаляет выбранный элемент вместе с вложенными.
     fn tree_delete(&mut self) {
         let Some(id) = self.tree_selected else {
             self.status = "Сначала выберите элемент".to_string();
             return;
         };
-        if self.confirm_delete != Some(id) {
-            self.confirm_delete = Some(id);
-            self.status = "Нажмите «Удалить» ещё раз, чтобы удалить элемент и вложенные".to_string();
-            return;
-        }
-        self.confirm_delete = None;
         let Some(project) = &self.project else {
             return;
         };
@@ -5218,10 +5715,16 @@ impl App {
             Ok(()) => {
                 self.tree_selected = None;
                 self.refresh_pages();
+                // Закрываем вкладки удалённых страниц, включая вложенные.
+                let pages = &self.pages;
+                self.open_tabs.retain(|tab| pages.iter().any(|r| r.id == *tab));
                 self.status = "Удалено".to_string();
-                let open_still_exists = self.pages.iter().any(|r| r.id == open && !r.is_folder);
+                if self.mode_kind() != RowKind::Page && self.active_file().is_some_and(|f| self.row_kind(f).is_none()) {
+                    self.show_tab(TabKind::Editor);
+                }
+                let open_still_exists = self.pages.iter().any(|r| r.id == open && r.kind == RowKind::Page);
                 if !open_still_exists {
-                    if let Some(first) = self.pages.iter().find(|r| !r.is_folder).map(|r| r.id) {
+                    if let Some(first) = self.pages.iter().find(|r| r.kind == RowKind::Page).map(|r| r.id) {
                         self.select_page(first);
                     }
                 }
@@ -5247,6 +5750,10 @@ impl App {
 
     /// Сохраняет текущую страницу и открывает выбранную.
     fn select_page(&mut self, id: i64) {
+        if matches!(self.row_kind(id), Some(RowKind::Space | RowKind::Map)) {
+            self.open_file(id);
+            return;
+        }
         if !self.save_project() { return; }
         let Some(project) = &self.project else {
             return;
@@ -5277,6 +5784,99 @@ impl App {
         self.object_desc.clear();
         self.object_extra_json = text_editor::Content::with_text("{}");
         self.object_typed_values.clear();
+    }
+
+    fn row_kind(&self, id: i64) -> Option<RowKind> {
+        self.pages.iter().find(|r| r.id == id).map(|r| r.kind)
+    }
+
+    fn mode_kind(&self) -> RowKind {
+        if self.map_view { RowKind::Map } else if self.graph_view { RowKind::Space } else { RowKind::Page }
+    }
+
+    fn active_file(&self) -> Option<i64> {
+        match self.mode_kind() {
+            RowKind::Map => self.active_map_file,
+            RowKind::Space => self.active_space,
+            _ => self.project.as_ref().map(|p| p.page_id),
+        }
+    }
+
+    /// Создаёт файл «Пространство» или «Карта». Первый такой файл получает прежние данные проекта.
+    fn create_file(&mut self, kind: RowKind, parent: Option<i64>) -> Option<i64> {
+        let project = self.project.as_ref()?;
+        let (title, mark, flag) = if kind == RowKind::Space {
+            ("Пространство", SPACE_MARK, "ww_first_space")
+        } else {
+            ("Карта", MAP_MARK, "ww_first_map")
+        };
+        let result = (|| {
+            let first = project.db.get_project_setting(flag)?.and_then(|v| v.as_bool()) != Some(true);
+            let id = project.db.create_page(title, PageKind::Page, parent)?;
+            let target = if kind == RowKind::Map {
+                if first { String::new() } else { format!(":{id}") }
+            } else {
+                let default = if first { project.db.get_default_board()?.map(|b| b.id) } else { None };
+                match default { Some(board) => board, None => project.db.create_board(title)? }.to_string()
+            };
+            let patch = PagePatch { content: Some(format!("{mark}{target}")), ..Default::default() };
+            project.db.update_page(id, &patch)?;
+            project.db.set_project_setting(flag, &json!(true))?;
+            Ok::<i64, writer_world_core::error::Error>(id)
+        })();
+        match result {
+            Ok(id) => { self.refresh_pages(); Some(id) }
+            Err(e) => { self.status = format!("Не удалось создать файл: {e}"); None }
+        }
+    }
+
+    /// Выбирает файл нужного типа (или создаёт первый) и направляет базу на его данные.
+    fn ensure_file(&mut self, kind: RowKind) {
+        let current = if kind == RowKind::Space { self.active_space } else { self.active_map_file };
+        let found = current.filter(|id| self.row_kind(*id) == Some(kind))
+            .or_else(|| self.pages.iter().find(|r| r.kind == kind).map(|r| r.id));
+        let Some(id) = found.or_else(|| self.create_file(kind, None)) else { return; };
+        let Some(project) = &self.project else { return; };
+        let Ok(Some(page)) = project.db.get_page(id) else { return; };
+        if kind == RowKind::Space {
+            if let Some(board) = page.content.strip_prefix(SPACE_MARK).and_then(|v| v.parse().ok()) {
+                project.db.set_active_board(board);
+            }
+            self.active_space = Some(id);
+        } else {
+            project.db.set_active_map(page.content.strip_prefix(MAP_MARK).unwrap_or(""));
+            self.active_map_file = Some(id);
+        }
+        if !self.open_tabs.contains(&id) {
+            self.open_tabs.push(id);
+        }
+    }
+
+    fn open_file(&mut self, id: i64) {
+        if !self.save_all_now() { return; }
+        self.selected = None;
+        self.selected_edge = None;
+        self.card_edit = None;
+        self.edge_edit = None;
+        self.board_multi.clear();
+        self.link_from = None;
+        self.flow_report = None;
+        self.var_edit_id = None;
+        self.map_selected = None;
+        self.map_connection_selected = None;
+        self.map_multi.clear();
+        self.map_link_from = None;
+        self.map_drawing_points.clear();
+        if self.row_kind(id) == Some(RowKind::Space) {
+            self.active_space = Some(id);
+            self.graph_offset = (0.0, 0.0);
+            self.show_tab(TabKind::Board);
+        } else {
+            self.active_map_file = Some(id);
+            self.map_offset = (0.0, 0.0);
+            self.show_tab(TabKind::Map);
+        }
+        self.status = format!("Открыто: {}", self.row_title(id));
     }
 
     fn active_tab(&self) -> TabKind {
@@ -5342,30 +5942,38 @@ impl App {
 
     /// Вкладки открытых страниц: название и «×»; активная подчёркнута жёлтым, как в Python.
     fn open_tabs_row(&self) -> Element<'_, Message> {
-        let active = self.project.as_ref().map(|p| p.page_id);
-        let mut tabs = Row::new().spacing(2);
-        for id in &self.open_tabs {
+        let active = self.active_file();
+        let kind = self.mode_kind();
+        let ids: Vec<i64> = self.open_tabs.iter().copied().filter(|id| self.row_kind(*id) == Some(kind)).collect();
+        let bar = iced::widget::responsive(move |size| {
+        let count = ids.len().max(1) as f32;
+        let tab_width = ((size.width - 16.0 - 4.0 * (count - 1.0)) / count).clamp(0.0, 180.0);
+        // 40 px занимают крестик и поля, около 8 px — один символ.
+        let max_chars = ((tab_width - 40.0) / 8.0).max(0.0) as usize;
+        let mut tabs = Row::new().spacing(4).padding([0, 8]).height(Length::Fixed(28.0)).clip(true);
+        for id in &ids {
             let title = self.row_title(*id);
             let is_active = active == Some(*id);
             let tab = row![
-                button(text(title).size(FONT_UI)).style(button::text).on_press(Message::SelectTab(*id)),
-                button(text("×").size(FONT_UI)).style(button::text).on_press(Message::CloseTab(*id)),
-            ]
-            .spacing(2);
-            let underline = container(text(""))
-                .width(Length::Fill)
-                .height(Length::Fixed(2.0))
-                .style(move |_theme| container::Style {
-                    background: if is_active {
-                        Some(Background::Color(Color::from_rgb8(0xFF, 0xFF, 0x00)))
-                    } else {
-                        None
-                    },
-                    ..Default::default()
-                });
-            tabs = tabs.push(column![tab, underline]);
+                button(text(if max_chars == 0 { String::new() } else { clip_chars(&title, max_chars) }).size(FONT_UI))
+                    .width(Length::Fill).clip(true).style(button::text).padding([4, 8]).on_press(Message::SelectTab(*id)),
+                button(toolbar_icon(ICON_CLOSE, false)).style(button::text).padding([3, 4]).on_press(Message::CloseTab(*id)),
+            ];
+            // Вкладка с рамкой; активная выделена фоном и акцентной обводкой.
+            // Как в браузере: вкладки делят свободное место и сжимаются, но не шире 180 px.
+            tabs = tabs.push(container(tab).width(Length::Fixed(tab_width)).clip(true).style(move |_: &Theme| container::Style {
+                background: Some(Background::Color(if is_active { pal_panel_alt() } else { pal_panel() })),
+                border: Border {
+                    color: if is_active { pal_accent() } else { pal_border() },
+                    width: if is_active { 1.5 } else { 1.0 },
+                    radius: RADIUS_POPUP.into(),
+                },
+                ..Default::default()
+            }));
         }
         tabs.into()
+        });
+        container(bar).width(Length::Fill).height(Length::Fixed(28.0)).into()
     }
 
     /// Вкладки центральной области: режимы и вкладка открытой страницы; справа — статус проекта.
@@ -5383,7 +5991,6 @@ impl App {
             tab_button("Доска", active == TabKind::Board, TabKind::Board),
             tab_button("Карта", active == TabKind::Map, TabKind::Map),
             self.open_tabs_row(),
-            horizontal_space(),
             text(status).size(FONT_SMALL).color(pal_muted()).wrapping(iced::widget::text::Wrapping::None),
         ]
         .spacing(4)
@@ -5461,11 +6068,7 @@ impl App {
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_theme| container::Style {
-            background: Some(Background::Color(pal_panel())),
-            border: Border { color: pal_border(), width: 1.0, radius: 10.0.into() },
-            ..Default::default()
-        });
+        .style(popup_box_style);
 
         let content = row![actions, panel].spacing(42).height(Length::Fill);
         let footer = row![
@@ -5495,7 +6098,7 @@ impl App {
 
     /// Варианты выбора страницы для ссылки.
     fn page_options(&self) -> Vec<String> {
-        self.pages.iter().filter(|r| !r.is_folder).map(|r| r.title.clone()).collect()
+        self.pages.iter().filter(|r| r.kind == RowKind::Page).map(|r| r.title.clone()).collect()
     }
 
     /// Меню страницы или папки под деревом (правый клик по строке).
@@ -5516,11 +6119,14 @@ impl App {
                 }
                 entries.push(("---".into(), Message::Noop));
                 entries.push(("Переименовать".into(), act(CtxAction::Rename, id)));
+                // У пространств и карт нет копирования и смены типа.
+                if matches!(self.row_kind(id), Some(RowKind::Page | RowKind::Folder)) {
                 entries.push(("Дублировать".into(), act(CtxAction::Duplicate, id)));
                 entries.push((
                     if is_folder { "Сделать страницей".into() } else { "Сделать папкой".into() },
                     act(CtxAction::ToggleType, id),
                 ));
+                }
                 entries.push(("---".into(), Message::Noop));
                 entries.push(("Удалить".into(), act(CtxAction::Delete, id)));
             }
@@ -5538,8 +6144,7 @@ impl App {
                 entries.push(("Создать объект".into(), act(CtxAction::CategoryCreateObject, id)));
                 if !category.is_default {
                     entries.push(("Переименовать".into(), act(CtxAction::CategoryRename, id)));
-                    let label = if self.confirm_delete_category == Some(id) { "Подтвердить удаление категории" } else { "Удалить категорию…" };
-                    entries.push((label.into(), act(CtxAction::CategoryDelete, id)));
+                    entries.push(("Удалить категорию".into(), act(CtxAction::CategoryDelete, id)));
                 }
             }
             CtxMenu::BoardCard(id) => {
@@ -5608,6 +6213,9 @@ impl App {
                     entries.push((format!("{mark}{label}"), Message::MapContextSetKind { id: id.clone(), kind: kind.to_string() }));
                 }
                 entries.push(("---".into(), Message::Noop));
+                if self.map_multi.len() > 1 && self.map_multi.contains(&id) {
+                    entries.push((format!("Удалить группу меток ({})", self.map_multi.len()), Message::MapDeleteGroup(self.map_multi.iter().cloned().collect())));
+                }
                 entries.push(("Удалить метку".into(), Message::MapContextDeleteMarker(id)));
             }
             CtxMenu::MapConnection(id) => {
@@ -5624,6 +6232,8 @@ impl App {
                 entries.push(("Удалить связь".into(), Message::MapContextDeleteConnection(id)));
             }
             CtxMenu::MapCluster(ids) => {
+                entries.push((format!("Удалить группу меток ({})", ids.len()), Message::MapDeleteGroup(ids.clone())));
+                entries.push(("---".into(), Message::Noop));
                 for id in ids {
                     if let Some(marker) = self.map.marker(&id) {
                         entries.push((marker.title.clone(), Message::MapContextSelect(id)));
@@ -5636,8 +6246,10 @@ impl App {
                 entries.push(("Вписать карту".into(), Message::MapFitAll));
             }
             CtxMenu::PagesEmpty => {
-                entries.push(("Новая страница".into(), Message::TreeAction(TreeAction::NewPage)));
-                entries.push(("Новая папка".into(), Message::TreeAction(TreeAction::NewFolder)));
+                entries.push(("Создать файл".into(), Message::TreeAction(TreeAction::NewPage)));
+                entries.push(("Создать папку".into(), Message::TreeAction(TreeAction::NewFolder)));
+                entries.push(("Создать пространство".into(), Message::TreeAction(TreeAction::NewSpace)));
+                entries.push(("Создать карту".into(), Message::TreeAction(TreeAction::NewMap)));
             }
             CtxMenu::WorldEmpty => {
                 entries.push(("Создать объект".into(), Message::WorldAction(WorldAction::NewObject)));
@@ -5654,6 +6266,7 @@ impl App {
                     entries.push(("~Копировать".into(), Message::Noop));
                 }
                 entries.push(("Вставить".into(), Message::EditorPaste));
+                entries.push(if has_selection { ("Удалить".into(), Message::EditorDelete) } else { ("~Удалить".into(), Message::Noop) });
                 entries.push(("Выделить всё".into(), Message::EditorSelectAll));
                 entries.push(("---".into(), Message::Noop));
                 entries.push(("Отменить".into(), act(CtxAction::EditorUndo, 0)));
@@ -5753,11 +6366,7 @@ impl App {
         let y = y.min((self.window_h - height - 4.0).max(0.0)).max(0.0);
         let menu = container(items)
             .width(Length::Fixed(width))
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(pal_panel())),
-                border: Border { color: pal_border(), width: 1.0, radius: 6.0.into() },
-                ..Default::default()
-            });
+            .style(popup_box_style);
         self.overlay_at(base, menu.into(), (x, y), Message::CtxClose)
     }
 
@@ -5840,12 +6449,14 @@ impl App {
         let mut items = items;
         if menu == Menu::View {
             items = items.push(container(hline()).padding([3, 6]));
+            items = items.push(container(text_btn("Формат листа…", Message::FormatWindow(true))).padding([4, 10]));
+            items = items.push(container(text_btn("Другой цвет…", Message::AccentWindow)).padding([4, 10]));
             items = items.push(container(text("Акцентный цвет").size(FONT_SMALL).color(pal_muted())).padding([4, 10]));
             let mut swatches = Row::new().spacing(6);
             for (name, value) in [("Оливковый", 0x4D5134), ("Синий", 0x3975B7), ("Бирюзовый", 0x168C86), ("Бордовый", 0xA33B52), ("Фиолетовый", 0x7955A5), ("Графитовый", 0x59636E)] {
                 let selected = self.settings.accent == value;
                 swatches = swatches.push(
-                    tooltip(
+                    tip(
                         button(text(if selected { "●" } else { " " }).size(FONT_SMALL))
                             .width(Length::Fixed(28.0)).height(Length::Fixed(28.0))
                             .style(move |theme: &Theme, status| button::Style {
@@ -5855,7 +6466,7 @@ impl App {
                                 ..button::secondary(theme, status)
                             })
                             .on_press(Message::AccentPicked(value)),
-                        text(name).size(FONT_SMALL),
+                        name,
                         tooltip::Position::Bottom,
                     )
                 );
@@ -5867,11 +6478,7 @@ impl App {
         let x = Self::menu_x(menu).min((self.window_w - width - 4.0).max(0.0));
         let panel = container(items)
             .width(Length::Fixed(width))
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(pal_panel())),
-                border: Border { color: pal_border(), width: 1.0, radius: 6.0.into() },
-                ..Default::default()
-            });
+            .style(popup_box_style);
         let _ = height;
         // Подложка начинается под строкой меню, чтобы кнопки строки оставались доступны для наведения.
         let backdrop = container(
@@ -6130,7 +6737,6 @@ impl App {
     }
 
     fn select_category(&mut self, id: i64) {
-        self.confirm_delete_category = None;
         if self.object_dirty_since.is_some() && !self.save_world_object_now(false) { return; }
         self.selected_category = Some(id);
         if let Some(name) = self.categories.iter().find(|c| c.id == id).map(|c| c.name.clone()) {
@@ -6208,7 +6814,6 @@ impl App {
         self.world_object_prompt = false;
         self.world_category_edit_id = Some(id);
         self.world_category_name = category.name.clone();
-        self.confirm_delete_category = None;
     }
 
     fn rename_world_category_from_prompt(&mut self) {
@@ -6246,18 +6851,11 @@ impl App {
 
     fn request_category_delete(&mut self, id: i64) {
         let Some(category) = self.categories.iter().find(|category| category.id == id).cloned() else {
-            self.confirm_delete_category = None;
             self.status = "Категория больше не существует".to_string();
             return;
         };
         if category.is_default {
-            self.confirm_delete_category = None;
             self.status = "Встроенные категории нельзя удалять".to_string();
-            return;
-        }
-        if self.confirm_delete_category != Some(id) {
-            self.confirm_delete_category = Some(id);
-            self.status = format!("Повторите команду удаления категории «{}» для подтверждения", category.name);
             return;
         }
         if self.object_dirty_since.is_some() && !self.save_world_object_now(false) { return; }
@@ -6265,7 +6863,6 @@ impl App {
         let result = project.db.delete_category(id);
         match result {
             Ok(true) => {
-                self.confirm_delete_category = None;
                 if self.selected_category == Some(id) {
                     self.selected_category = None;
                     self.selected_object = None;
@@ -6285,7 +6882,6 @@ impl App {
                 self.status = format!("Категория «{}» и её объекты удалены", category.name);
             }
             Ok(false) => {
-                self.confirm_delete_category = None;
                 self.status = "Категория не найдена или защищена".to_string();
             }
             Err(error) => self.status = format!("Не удалось удалить категорию: {error}"),
@@ -6385,9 +6981,7 @@ impl App {
                     self.status = "Сначала выберите объект".to_string();
                     return;
                 };
-                let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Изображения", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
-                    .pick_file()
+                let Some(path) = self.ask_image(Message::WorldAction(WorldAction::PickImage))
                 else {
                     return;
                 };
@@ -6480,6 +7074,8 @@ impl App {
         .on_press(Message::ObjectSelect(object.id));
         mouse_area(card)
             .on_right_press(Message::CtxOpen(CtxMenu::Object(object.id)))
+            .on_enter(Message::HoverItem(Some((format!("writerworld-world://{}", object.id), object.name.clone()))))
+            .on_exit(Message::HoverItem(None))
             .into()
     }
 
@@ -6521,9 +7117,10 @@ impl App {
         // row with image, title and short description.
         // Узкая панель «Мир» автоматически переходит в режим карточек (строки):
         // портретная сетка в узкой колонке становится слишком высокой.
+        // Режим меняется только кнопками, ширина панели на него не влияет.
+        let gallery_mode = self.world_list_view;
+        // Нужна только для размера плиток в сетке, на выбор режима не влияет.
         let effective_world_width = self.pane_width(PaneKind::World).unwrap_or(self.side_widths().1).max(360.0);
-        let narrow_world = effective_world_width < WORLD_CARD_BREAKPOINT;
-        let gallery_mode = self.world_list_view && !narrow_world;
         let body: Element<'_, Message> = if gallery_mode {
             // Python adapts portrait tiles to the actual object viewport width.
             // In the narrower Rust dock, use one tile per row rather than letting
@@ -6613,9 +7210,6 @@ impl App {
                     .width(Length::Fill),
             );
         }
-        if self.selected_object.is_some() {
-            objects_column = objects_column.push(self.object_editor());
-        }
         objects_column = objects_column.push(hline());
         objects_column = objects_column.push(mouse_area(body).on_right_press(Message::CtxOpen(CtxMenu::WorldEmpty)));
         let categories_column = column![
@@ -6702,6 +7296,8 @@ impl App {
         .on_press(Message::ObjectSelect(object.id));
         mouse_area(card)
             .on_right_press(Message::CtxOpen(CtxMenu::Object(object.id)))
+            .on_enter(Message::HoverItem(Some((format!("writerworld-world://{}", object.id), object.name.clone()))))
+            .on_exit(Message::HoverItem(None))
             .into()
     }
 
@@ -6801,6 +7397,21 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         let keys = event::listen_with(|event, status, window_id| {
+            if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = &event {
+                return Some(Message::PointerDown);
+            }
+            if let Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) = &event {
+                return Some(Message::SplitEnd(window_id));
+            }
+            // Сочетания Ctrl+буква определяются по физической клавише, поэтому работают в любой раскладке
+            // (в русской Ctrl+S приходит как «ы»), и доходят до программы даже если их перехватил виджет.
+            if let Event::Keyboard(keyboard::Event::KeyPressed { physical_key, modifiers, text, .. }) = &event {
+                if (modifiers.command() || modifiers.control()) && !modifiers.alt() {
+                    if let Some(latin) = latin_from_physical(physical_key) {
+                        return Some(Message::Key(window_id, Key::Character(latin.into()), *modifiers, text.as_ref().map(|t| t.to_string())));
+                    }
+                }
+            }
             if !matches!(status, event::Status::Ignored) {
                 return None;
             }
@@ -6813,7 +7424,6 @@ impl App {
                 }
                 Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => Some(Message::ModifiersChanged(window_id, modifiers)),
                 Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::PointerMoved { window_id, x: position.x, y: position.y }),
-                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::SplitEnd(window_id)),
                 _ => None,
             }
         });
@@ -6901,7 +7511,7 @@ impl App {
                         .style(input_style)
                         .on_input(move |v| Message::CustomFieldValue { index, value: v })
                         .width(Length::Fill),
-                    text_btn("✕", Message::CustomFieldRemove(index)),
+                    button(toolbar_icon(ICON_CLOSE, false)).padding(3).style(ui_btn_style(false)).on_press(Message::CustomFieldRemove(index)),
                 ]
                 .spacing(6)
                 .align_y(iced::alignment::Vertical::Center),
@@ -6960,11 +7570,7 @@ impl App {
         container(body)
             .padding(16)
             .width(Length::Fixed(620.0))
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(pal_panel())),
-                border: Border { color: pal_border(), width: 1.0, radius: 6.0.into() },
-                ..Default::default()
-            })
+            .style(popup_box_style)
             .into()
     }
 
@@ -6976,18 +7582,19 @@ impl App {
             let mut line = Row::new().spacing(3);
             for name in chunk {
                 let selected = current == *name;
-                line = line.push(
+                line = line.push(mouse_area(
                     button(text(name.as_str()).size(FONT_UI).font(iced::Font::with_name(name.as_str())))
                         .width(Length::Fixed(150.0))
                         .height(Length::Fixed(TOOL_BTN))
                         .padding([4, 8])
                         .style(move |_theme, status| menu_item_style(selected, status))
                         .on_press(Message::FontGridPicked(name.clone())),
-                );
+                )
+                .on_enter(Message::FontPreview(name.clone())));
             }
             grid = grid.push(line);
         }
-        let panel = container(scrollable(grid).height(Length::Fixed(300.0)))
+        let panel = container(mouse_area(scrollable(grid).height(Length::Fixed(300.0))).on_exit(Message::FontPreviewEnd))
             .padding(6)
             .width(Length::Fixed(468.0))
             .style(|_theme| container::Style {
@@ -7004,37 +7611,46 @@ impl App {
             tool_button("", Tool::Undo).into(),
             tool_button("", Tool::Redo).into(),
             separator(),
-            tooltip(
+            tip(
                 pick_list(style_options(), Some(style_name(self.editor.cursor_heading())), Message::StylePicked)
-                    .width(Length::Fixed(toolbar_slots(4))).style(combo_style).menu_style(combo_menu_style).padding([4.0, 8.0]),
-                text("Стиль абзаца").size(FONT_SMALL), tooltip::Position::Bottom,
+                    .width(Length::Fixed(toolbar_slots(4))).style(combo_style).menu_style(combo_menu_style).text_size(FONT_UI).padding([5.5, 8.0]).handle(pick_list::Handle::Arrow { size: Some(iced::Pixels(FONT_SMALL)) }),
+                "Стиль абзаца", tooltip::Position::Bottom,
             ).into(),
             font_button(self.editor.cursor_font_family(), self.font_grid_open),
-            tooltip(
+            tip(
                 pick_list(size_options(), Some(format!("{:.0}", self.editor.cursor_font_size())), Message::SizePicked)
-                    .width(Length::Fixed(toolbar_slots(2))).style(combo_style).menu_style(combo_menu_style).padding([4.0, 8.0]),
-                text("Размер шрифта в пунктах").size(FONT_SMALL), tooltip::Position::Bottom,
+                    .width(Length::Fixed(toolbar_slots(2))).style(combo_style).menu_style(combo_menu_style).text_size(FONT_UI).padding([5.5, 8.0]).handle(pick_list::Handle::Arrow { size: Some(iced::Pixels(FONT_SMALL)) }),
+                "Размер шрифта в пунктах", tooltip::Position::Bottom,
             ).into(),
         ];
         let group_format: Vec<Element<'_, Message>> = vec![
             toggle_button(Tool::Bold, self.editor.is_bold()).into(),
             toggle_button(Tool::Italic, self.editor.is_italic()).into(),
             toggle_button(Tool::Underline, self.editor.is_underline()).into(),
-            tooltip(
-                pick_list(color_options(), Some(color_name(self.editor.cursor_color())), Message::ColorPicked)
-                    .width(Length::Fixed(toolbar_slots(3))).style(combo_style).menu_style(combo_menu_style).padding([4.0, 8.0]),
-                text("Цвет текста").size(FONT_SMALL), tooltip::Position::Bottom,
+            tip(
+                button(row![
+                    container(text("")).width(Length::Fixed(14.0)).height(Length::Fixed(14.0)).style({
+                        let color = self.editor.cursor_color().map(|c| parse_color(&c));
+                        move |_: &Theme| container::Style {
+                            background: Some(Background::Color(color.unwrap_or(pal_text()))),
+                            ..Default::default()
+                        }
+                    }),
+                    text("Цвет").size(FONT_UI),
+                ].spacing(6).align_y(iced::alignment::Vertical::Center))
+                    .height(Length::Fixed(TOOL_BTN)).padding([4, 10]).style(ui_btn_style(self.color_window)).on_press(Message::ColorWindow(true)),
+                "Цвет текста", tooltip::Position::Bottom,
             ).into(),
             separator(),
-            tooltip(
+            tip(
                 pick_list(align_options(), Some(align_name(self.editor.cursor_align())), Message::AlignPicked)
-                    .width(Length::Fixed(toolbar_slots(4))).style(combo_style).menu_style(combo_menu_style).padding([4.0, 8.0]),
-                text("Выравнивание абзаца").size(FONT_SMALL), tooltip::Position::Bottom,
+                    .width(Length::Fixed(toolbar_slots(4))).style(combo_style).menu_style(combo_menu_style).text_size(FONT_UI).padding([5.5, 8.0]).handle(pick_list::Handle::Arrow { size: Some(iced::Pixels(FONT_SMALL)) }),
+                "Выравнивание абзаца", tooltip::Position::Bottom,
             ).into(),
-            tooltip(
+            tip(
                 pick_list(list_options(), Some(list_name(self.editor.cursor_list())), Message::ListPicked)
-                    .width(Length::Fixed(toolbar_slots(2))).style(combo_style).menu_style(combo_menu_style).padding([4.0, 8.0]),
-                text("Тип списка").size(FONT_SMALL), tooltip::Position::Bottom,
+                    .width(Length::Fixed(toolbar_slots(2))).style(combo_style).menu_style(combo_menu_style).text_size(FONT_UI).padding([5.5, 8.0]).handle(pick_list::Handle::Arrow { size: Some(iced::Pixels(FONT_SMALL)) }),
+                "Тип списка", tooltip::Position::Bottom,
             ).into(),
         ];
         let group_insert: Vec<Element<'_, Message>> = vec![
@@ -7052,7 +7668,7 @@ impl App {
         all.extend(group_format);
         all.push(separator());
         all.extend(group_insert);
-        let format_row: Element<'_, Message> = Row::with_children(all).spacing(3).into();
+        let format_row: Element<'_, Message> = Row::with_children(all).spacing(3).align_y(iced::alignment::Vertical::Center).into();
         let table_row = Row::new()
             .spacing(3)
             .push(tool_button("", Tool::New))
@@ -7062,7 +7678,7 @@ impl App {
         // Остальные сюжетные действия — в контекстном меню пустого места доски.
         let board_row = Row::new()
             .spacing(3)
-            .push(board_tool_button(Tool::BoardSelect, !self.link_mode))
+            .align_y(iced::alignment::Vertical::Center)
             .push(board_tool_button(Tool::AddNode, false))
             .push(separator())
             .push(board_tool_button(Tool::BoardZoomIn, false))
@@ -7074,15 +7690,17 @@ impl App {
         // Панель карты — как в Python: рисование, метка, браузер, фон | масштаб.
         let map_row = Row::new()
             .spacing(3)
+            .align_y(iced::alignment::Vertical::Center)
             .push(board_tool_button(Tool::MapDraw, self.map_drawing_mode))
             .push(board_tool_button(Tool::AddMarker, false))
             .push(outlined_icon_button(
                 ICON_MARKER_BROWSER, "Браузер меток", Message::MarkerBrowserToggle,
                 self.browser_open, TOOL_BTN, TOOL_BTN,
             ))
-            .push(tooltip(
-                text_btn(if self.map_labels_visible { "Названия: показаны" } else { "Названия: скрыты" }, Message::ToggleMapLabels),
-                text("Показывать или скрывать подписи меток и связей").size(FONT_SMALL), tooltip::Position::Bottom,
+            .push(outlined_icon_button(
+                if self.map_labels_visible { ICON_LABELS_ON } else { ICON_LABELS_OFF },
+                if self.map_labels_visible { "Скрыть названия" } else { "Показать названия" },
+                Message::ToggleMapLabels, self.map_labels_visible, TOOL_BTN, TOOL_BTN,
             ))
             .push(outlined_icon_button(
                 ICON_IMAGE, "Выбрать фоновое изображение карты", Message::MapChooseBackground,
@@ -7095,20 +7713,17 @@ impl App {
             .push(separator())
             .push(board_tool_button(Tool::MapZoomIn, false))
             .push(board_tool_button(Tool::MapZoomOut, false))
-            .push(board_tool_button(Tool::MapZoomReset, false))
-            .push(tooltip(
-                text_btn("Вписать", Message::MapFitAll),
-                text("Показать все метки карты в рабочей области").size(FONT_SMALL), tooltip::Position::Bottom,
-            ));
+            .push(board_tool_button(Tool::MapZoomReset, false));
         let map_edit_row = Row::new()
             .spacing(4)
+            .align_y(iced::alignment::Vertical::Center)
             .push(text("Выбранная метка:").size(FONT_SMALL))
-            .push(text_input("Название", &self.map_rename_text).padding([6.5, 8.0]).style(input_style)
+            .push(text_input("Название", &self.map_rename_text).size(FONT_UI).padding([5.5, 8.0]).style(input_style)
                 .on_input(Message::MapRenameInput).width(Length::Fixed(190.0)))
             .push(text_btn("Переименовать", Message::MapRenameSelected))
             .push(separator())
             .push(text("Цвет:").size(FONT_SMALL))
-            .push(text_input("#RRGGBB", &self.map_marker_color_input).padding([6.5, 8.0]).style(input_style)
+            .push(text_input("#RRGGBB", &self.map_marker_color_input).size(FONT_UI).padding([5.5, 8.0]).style(input_style)
                 .on_input(Message::MapMarkerColorInput).width(Length::Fixed(104.0)))
             .push(text_btn("Применить", Message::MapMarkerColorApply))
             .push(text_btn("По типу", Message::MapMarkerColorReset))
@@ -7186,30 +7801,11 @@ impl App {
                 .push(text_btn("Очистить всё", Message::Tool(Tool::MapClearDrawings)))
                 .into()
         };
-        let link_row: Element<'_, Message> = if self.link_open {
-            Row::new()
-                .spacing(3)
-                .padding(6)
-                .push(
-                    pick_list(self.page_options(), None::<String>, Message::LinkPagePicked)
-                        .width(Length::Fixed(220.0)).style(combo_style).menu_style(combo_menu_style).padding([4.0, 8.0]),
-                )
-                .push(
-                    text_input("Адрес ссылки", &self.link_input).padding([6.5, 8.0]).style(input_style)
-                        .on_input(Message::LinkInput)
-                        .width(Length::Fixed(300.0)),
-                )
-                .push(text_btn("Вставить", Message::Tool(Tool::LinkInsertNow)))
-                .push(text_btn("Закрыть", Message::Tool(Tool::InsertLink)))
-                .into()
-        } else {
-            Row::new().into()
-        };
         // У каждой вкладки своя панель. Сохранение и открытие — только в меню «Файл», как в Python.
         let tab_rows: Element<'_, Message> = match self.active_tab() {
-            TabKind::Editor => column![format_row, link_row].spacing(4).into(),
-            TabKind::Board => column![board_row, self.card_edit_panel(), self.edge_label_panel(), self.dialogue_import_panel(), self.variables_panel()].spacing(4).into(),
-            TabKind::Map => column![map_row, map_edit_row, map_connection_row, map_drawings_row, self.marker_browser_panel()].spacing(4).into(),
+            TabKind::Editor => column![format_row].into(),
+            TabKind::Board => column![board_row, self.card_edit_panel(), self.edge_label_panel(), self.dialogue_import_panel(), self.variables_panel()].into(),
+            TabKind::Map => column![map_row, map_edit_row, map_connection_row, map_drawings_row, self.marker_browser_panel()].into(),
         };
         let tool_container = container(tab_rows)
             .width(Length::Fill)
@@ -7224,7 +7820,14 @@ impl App {
     fn status_bar(&self) -> Element<'_, Message> {
         column![
             hline(),
-            container(text(self.status.clone()).size(FONT_UI).color(pal_muted()).wrapping(iced::widget::text::Wrapping::None))
+            container(row![
+                container(text(self.status.clone()).size(FONT_UI).color(pal_muted()).wrapping(iced::widget::text::Wrapping::None))
+                    .width(Length::Fill)
+                    .clip(true),
+                text_btn("−", Message::PageZoom(-10)),
+                tip(text_btn(format!("{}%", page_zoom_percent()), Message::PageZoom(0)), "Масштаб листа: Ctrl + колесо. Нажатие вернёт 100%", tooltip::Position::Top),
+                text_btn("+", Message::PageZoom(10)),
+            ].spacing(4).align_y(iced::alignment::Vertical::Center))
                 .width(Length::Fill)
                 .padding([5, 10])
                 .style(|_theme| container::Style {
@@ -7242,15 +7845,20 @@ impl App {
 
     /// Дерево страниц; без собственного заголовка, если его показывает полоса панели.
     fn sidebar_inner(&self, header: bool) -> Element<'_, Message> {
-        let current = self.project.as_ref().map(|p| p.page_id);
-        let mut list = Column::new().spacing(2);
+        let current = self.active_file();
+        let mut list = Column::new();
         // Широкая панель (например, «Страницы» вверху окна): строки идут в несколько колонок вправо.
         let columns = match self.pane_width(PaneKind::Pages) {
             Some(width) => (((width - 16.0) / PAGES_COLUMN_W).floor() as usize).clamp(1, 8),
             None => 1,
         };
         let mut items: Vec<Element<'_, Message>> = Vec::new();
-        for (depth, row) in self.sidebar_rows() {
+        let rows = self.sidebar_rows();
+        for (position, &(depth, row)) in rows.iter().enumerate() {
+            // Есть ли ниже ещё элементы этого уровня внутри той же ветки.
+            let more = |level: usize| rows[position + 1..].iter()
+                .take_while(|(d, _)| *d >= level)
+                .any(|(d, _)| *d == level);
             let is_selected = match self.tree_selected {
                 Some(selected) => selected == row.id,
                 None => !row.is_folder && Some(row.id) == current,
@@ -7259,23 +7867,71 @@ impl App {
             if is_selected {
                 label = format!("> {label}");
             }
-            let item = row![
-                horizontal_space().width(Length::Fixed(14.0 * depth as f32)),
-                tree_icon(row.is_folder, self.expanded.contains(&row.id)),
+            let mut guides = Row::new();
+            for level in 1..=depth {
+                let kind = match (level == depth, more(level)) {
+                    (true, true) => Guide::Tee,
+                    (true, false) => Guide::Elbow,
+                    (false, true) => Guide::Pass,
+                    (false, false) => Guide::Blank,
+                };
+                guides = guides.push(tree_guide(kind, 26.0));
+            }
+            let body = row![
+                tree_icon(row.kind, self.expanded.contains(&row.id)),
                 text(label).size(FONT_UI),
             ]
-            .spacing(6);
-            items.push(
-                mouse_area(
-                    button(item)
+            .spacing(6)
+            .align_y(iced::alignment::Vertical::Center);
+            let item = body;
+            // Иерархию глав показываем только у файла, выбранного в дереве страниц.
+            // Берём заголовки именно из этой строки, а не из открытого редактора:
+            // открытая вкладка сама по себе не означает, что файл выбран в дереве.
+            let chapters: Vec<(u8, String)> = if !row.is_folder && self.tree_selected == Some(row.id) {
+                row.headings.clone()
+            } else {
+                Vec::new()
+            };
+            let source = (!row.is_folder).then(|| (format!("writerworld-page://{}", row.id), row.title.clone()));
+            let page_row = mouse_area(
+                    row![guides, button(item)
                         .width(Length::Fill)
+                        .height(Length::Fixed(26.0))
                         .padding([4, 6])
                         .style(flat_button_style(is_selected))
-                        .on_press(Message::TreeSelect(row.id)),
+                        .on_press(Message::TreeSelect(row.id))],
                 )
                     .on_right_press(Message::CtxOpen(CtxMenu::Page(row.id)))
-                    .into(),
+                    .on_enter(Message::HoverItem(source))
+                    .on_exit(Message::HoverItem(None));
+            let mut entry = Column::new().push(
+                mouse_area(page_row)
+                    .on_enter(Message::HoverPage(row.id))
+                    .on_exit(Message::LeavePage(row.id)),
             );
+            let count = chapters.len();
+            for (index, (heading_level, title)) in chapters.into_iter().enumerate() {
+                let mut guides = Row::new();
+                for level in 1..=depth {
+                    guides = guides.push(tree_guide(if more(level) { Guide::Pass } else { Guide::Blank }, 22.0));
+                }
+                // Заголовки 1–4 образуют вложенную структуру: каждый следующий
+                // уровень отображается глубже предыдущего.
+                for _ in 1..heading_level {
+                    guides = guides.push(horizontal_space().width(Length::Fixed(14.0)));
+                }
+                guides = guides.push(tree_guide(if index + 1 < count { Guide::Tee } else { Guide::Elbow }, 22.0));
+                entry = entry.push(row![
+                    guides,
+                    button(row![toolbar_icon(ICON_CHAPTER, false), text(title).size(FONT_SMALL)].spacing(4).align_y(iced::alignment::Vertical::Center))
+                        .width(Length::Fill)
+                        .height(Length::Fixed(22.0))
+                        .padding([2, 6])
+                        .style(flat_button_style(false))
+                        .on_press(Message::ChapterOpen(row.id, index)),
+                ]);
+            }
+            items.push(entry.into());
         }
         let mut items = items.into_iter();
         loop {
@@ -7310,7 +7966,10 @@ impl App {
             ).push(hline());
         }
         content = content.push(self.page_search_field()).push(
-            mouse_area(scrollable(list).height(Length::Fill)).on_right_press(Message::CtxOpen(CtxMenu::PagesEmpty)),
+            mouse_area(scrollable(list).height(Length::Fill))
+                .on_right_press(Message::CtxOpen(CtxMenu::PagesEmpty))
+                .on_enter(Message::HoverPages(true))
+                .on_exit(Message::HoverPages(false)),
         );
         container(content)
             .width(Length::Fill)
@@ -7326,7 +7985,7 @@ impl App {
     fn pages_header_buttons(&self) -> Element<'_, Message> {
         row![
             outlined_icon_button(ICON_SEARCH, "Поиск страниц", Message::TogglePageSearch, self.page_search_open, PANEL_BTN, PANEL_BTN),
-            add_plus_button("Новая страница", Message::TreeAction(TreeAction::NewPage)),
+            add_plus_button("Создать файл или папку", Message::PagesPlus),
         ]
         .spacing(4)
         .into()
@@ -7343,17 +8002,21 @@ impl App {
         // поэтому пользователь не мог прокрутить документ и видел обрезанный лист.
         // Берём масштаб 1.0 для расчёта минимально гарантированной высоты:
         // фактический масштаб холста не может быть больше 1.0.
+        let view_width = self.pane_width(PaneKind::Editor).unwrap_or_else(|| self.editor_width());
+        let zoomed_width = self.layout.config.page_width * page_zoom() + 2.0 * SCREEN_PAD;
+        let wide = page_zoom() > 1.0 && zoomed_width > view_width;
+        let page_scale = page_geometry(if wide { zoomed_width } else { view_width }, self.layout.config.page_width).0;
         let canvas_height = PAGE_TOP_GAP
             + (self.layout.pages.len().max(1) as f32)
-                * (self.layout.config.page_height + SCREEN_GAP)
+                * (self.layout.config.page_height * page_scale + SCREEN_GAP)
             + SCREEN_PAD;
         // Центрируем лист в базовой ширине редактора (при стандартной ширине «Мир»).
         // Текущая ширина правой панели намеренно не участвует в расчёте: перетаскивание
         // её разделителя не двигает лист. При изменении размера главного окна позиция
         // пересчитывается, а масштаб A4 остаётся 100%.
         let canvas: Element<'_, Message> =
-            Canvas::new(PageCanvas { doc: self.editor.document(), layout: &self.layout, caret, selection: self.editor.selection_range(), image_handles: &self.image_handles })
-                .width(Length::Fill)
+            Canvas::new(PageCanvas { doc: self.font_preview.as_ref().filter(|_| self.font_grid_open).map_or(self.editor.document(), |p| &p.0), layout: self.font_preview.as_ref().filter(|_| self.font_grid_open).map_or(&self.layout, |p| &p.1), caret, selection: self.editor.selection_range(), image_handles: &self.image_handles, ctrl: self.modifiers.control(), dragging: self.drag_link.is_some(), hover: self.link_hover.as_ref().map(|h| h.0.as_str()) })
+                .width(if wide { Length::Fixed(zoomed_width) } else { Length::Fill })
                 .height(Length::Fixed(canvas_height))
                 .into();
         let body: Element<'_, Message> = if self.project.is_none() {
@@ -7384,7 +8047,13 @@ impl App {
             ]
                 .into()
         } else {
-            scrollable(canvas).width(Length::Fill).height(Length::Fill).into()
+            scrollable(canvas)
+                .direction(if wide {
+                    scrollable::Direction::Both { vertical: Default::default(), horizontal: Default::default() }
+                } else {
+                    scrollable::Direction::Vertical(Default::default())
+                })
+                .id(scrollable::Id::new("editor")).width(Length::Fill).height(Length::Fill).into()
         };
         let toolbar = self.toolbar();
         let main = if self.settings.tools_position == "bottom" {
@@ -7420,7 +8089,7 @@ impl App {
                         ..Default::default()
                     });
                 if let Some(controls) = controls {
-                    title_bar = title_bar.controls(controls);
+                    title_bar = title_bar.controls(controls).always_show_controls();
                 }
                 // Содержимое обрезается по границам панели и не держит её размер.
                 pane_grid::Content::new(container(content).width(Length::Fill).height(Length::Fill).clip(true))
@@ -7460,7 +8129,204 @@ impl App {
             let x = x.min((self.window_w - 472.0).max(0.0));
             return self.overlay_at(base, self.font_grid(), (x, y), Message::CloseFontGrid);
         }
-        self.with_context_popup(self.with_menu_popup(base))
+        self.with_context_popup(self.with_menu_popup(self.with_floats(base)))
+    }
+
+    /// Плавающие окна поверх основного вида: персонаж/объект и новая таблица.
+    fn with_floats<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
+        let mut layers = vec![base];
+        if self.object_window && self.selected_object.is_some() {
+            let body = scrollable(self.object_editor()).height(Length::Shrink);
+            layers.push(self.float_window(FloatKind::Object, "Редактирование", 380.0, self.object_window_pos, Message::ObjectWindowClose, body.into()));
+        }
+        if self.table_window {
+            layers.push(self.float_window(FloatKind::Table, "Новая таблица", 260.0, self.table_window_pos, Message::TableWindowClose, self.table_form()));
+        }
+        if self.color_window {
+            layers.push(self.float_window(FloatKind::Color, if self.color_accent { "Акцентный цвет" } else { "Цвет текста" }, 240.0, self.color_window_pos, Message::ColorWindow(false), self.color_form()));
+        }
+        if self.link_open {
+            let form = column![
+                text("Страница проекта").size(FONT_SMALL),
+                pick_list(self.page_options(), None::<String>, Message::LinkPagePicked)
+                    .width(Length::Fill).style(combo_style).menu_style(combo_menu_style).text_size(FONT_UI),
+                text("или адрес").size(FONT_SMALL),
+                text_input("Адрес ссылки", &self.link_input).padding([6.5, 8.0]).style(input_style)
+                    .on_input(Message::LinkInput).on_submit(Message::Tool(Tool::LinkInsertNow)),
+                text_btn("Вставить", Message::Tool(Tool::LinkInsertNow)),
+            ].spacing(6);
+            layers.push(self.float_window(FloatKind::Link, "Гиперссылка", 320.0, self.link_window_pos, Message::Tool(Tool::InsertLink), form.into()));
+        }
+        if self.format_window {
+            let mut list = Column::new().spacing(4);
+            for (index, format) in PAGE_FORMATS.iter().enumerate() {
+                list = list.push(button(text(format.0).size(FONT_UI)).width(Length::Fill).padding([5, 10])
+                    .style(ui_btn_style(index == self.page_format())).on_press(Message::PageFormat(index)));
+            }
+            layers.push(self.float_window(FloatKind::Format, "Формат листа", 260.0, self.format_window_pos, Message::FormatWindow(false), list.into()));
+        }
+        // Перетаскиваемое название и карточка ссылки под указателем.
+        let note = |body: Column<'a, Message>, pos: (f32, f32)| -> Element<'a, Message> {
+            let x = (pos.0 + 14.0).min((self.window_w - 330.0).max(0.0));
+            let y = (pos.1 + 14.0).min((self.window_h - 220.0).max(0.0));
+            container(container(body).max_width(320.0).max_height(200.0).clip(true).padding(8).style(popup_box_style))
+                .width(Length::Fill).height(Length::Fill)
+                .padding(iced::Padding { top: y, left: x, right: 0.0, bottom: 0.0 })
+                .into()
+        };
+        if let Some((_, title, from)) = &self.drag_link {
+            if (self.cursor_pos.0 - from.0).abs() + (self.cursor_pos.1 - from.1).abs() > 8.0 {
+                layers.push(note(column![text(title.clone()).size(FONT_UI)], self.cursor_pos));
+            }
+        } else if let Some((id, from)) = self.drag_page {
+            if (self.cursor_pos.0 - from.0).abs() + (self.cursor_pos.1 - from.1).abs() > 8.0 {
+                layers.push(note(column![text(self.row_title(id)).size(FONT_UI)], self.cursor_pos));
+            }
+        } else if let Some((_, title, info, pos)) = &self.link_hover {
+            layers.push(note(column![text(title.clone()).size(15), text(info.clone()).size(FONT_SMALL)].spacing(6), *pos));
+        }
+        if self.float_drag.is_some() {
+            layers.push(mouse_area(container(text("")).width(Length::Fill).height(Length::Fill))
+                .on_move(Message::FloatMove)
+                .on_release(Message::FloatDrop)
+                .into());
+        }
+        Stack::with_children(layers).into()
+    }
+
+    fn float_window<'a>(&'a self, kind: FloatKind, title: &'static str, width: f32, pos: (f32, f32), close: Message, body: Element<'a, Message>) -> Element<'a, Message> {
+        let header = row![
+            mouse_area(container(panel_title(title)).width(Length::Fill)).on_press(Message::FloatGrab(kind)),
+            button(toolbar_icon(ICON_CLOSE, false)).padding(3).style(ui_btn_style(false)).on_press(close),
+        ];
+        let window = container(column![header, body].spacing(8))
+            .width(Length::Fixed(width))
+            .max_height((self.window_h - pos.1 - 12.0).max(200.0))
+            .padding(10)
+            .style(popup_box_style);
+        container(iced::widget::opaque(window))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding { top: pos.1, left: pos.0, right: 0.0, bottom: 0.0 })
+            .into()
+    }
+
+    /// Цвет ссылки на объект «Мира» по его категории.
+    fn link_color(&self, url: &str) -> Option<&'static str> {
+        let id = url.strip_prefix("writerworld-world://")?.parse().ok()?;
+        let object = self.project.as_ref()?.db.get_world_object(id).ok()??;
+        let name = self.categories.iter().find(|c| c.id == object.category_id)?.name.to_lowercase();
+        Some(if name.contains("персонаж") { "#2f6fd0" }
+            else if name.contains("локаци") { "#2e7d32" }
+            else if name.contains("предмет") { "#d96b00" }
+            else if name.contains("организац") { "#7b3fb5" }
+            else if name.contains("крафт") { "#00857a" }
+            else { "#b0305c" })
+    }
+
+    /// Полные сведения о цели ссылки для всплывающей карточки.
+    fn link_info(&self, url: &str) -> (String, String) {
+        let db = self.project.as_ref().map(|p| &p.db);
+        if let Some(id) = url.strip_prefix("writerworld-world://").and_then(|v| v.parse().ok()) {
+            if let Some(o) = db.and_then(|db| db.get_world_object(id).ok().flatten()) {
+                let mut info = [o.short_description.as_str(), o.description.as_str()].iter()
+                    .filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join("\n");
+                if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(&o.extra_json) {
+                    for (key, value) in extra {
+                        let value = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+                        if !value.is_empty() {
+                            info.push_str(&format!("\n{key}: {value}"));
+                        }
+                    }
+                }
+                return (o.name.clone(), info);
+            }
+        }
+        if let Some(id) = url.strip_prefix("writerworld-page://").and_then(|v| v.parse::<i64>().ok()) {
+            if let Some(row) = self.pages.iter().find(|r| r.id == id) {
+                return (row.title.clone(), row.headings.iter().map(|(_, title)| title.as_str()).collect::<Vec<_>>().join("\n"));
+            }
+        }
+        ("Ссылка".to_string(), url.to_string())
+    }
+
+    /// Цветовой круг (тон и насыщенность) и ползунок яркости.
+    fn color_form(&self) -> Element<'_, Message> {
+        let (h, s, v) = self.color_hsv;
+        let color = hsv_color(h, s, v);
+        let code = format!("#{:02x}{:02x}{:02x}", (color.r * 255.0).round() as u8, (color.g * 255.0).round() as u8, (color.b * 255.0).round() as u8);
+        let sample = container(text("")).width(Length::Fixed(28.0)).height(Length::Fixed(28.0))
+            .style(move |_: &Theme| container::Style { background: Some(Background::Color(color)), ..Default::default() });
+        // Готовые цвета: щелчок применяет сразу.
+        const PALETTE: [[u32; 8]; 3] = [
+            [0x000000, 0x434343, 0x666666, 0x999999, 0xB7B7B7, 0xD9D9D9, 0xEFEFEF, 0xFFFFFF],
+            [0xE53935, 0xEF6C00, 0xF9A825, 0x2E7D32, 0x00897B, 0x3975B7, 0x5E35B1, 0xD81B60],
+            [0x8E1B1B, 0x8D4A0B, 0x8A6D0B, 0x1B4D1F, 0x00574B, 0x1F4570, 0x35206B, 0x7A0F38],
+        ];
+        let mut palette = Column::new().spacing(4);
+        for colors in PALETTE {
+            let mut line = Row::new().spacing(4);
+            for value in colors {
+                line = line.push(
+                    button(text(""))
+                        .width(Length::Fixed(24.0))
+                        .height(Length::Fixed(24.0))
+                        .style(move |_: &Theme, status| button::Style {
+                            background: Some(Background::Color(hex(value))),
+                            border: Border {
+                                color: if matches!(status, button::Status::Hovered) { pal_accent() } else { pal_border() },
+                                width: if matches!(status, button::Status::Hovered) { 2.0 } else { 1.0 },
+                                radius: RADIUS_CTRL.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(Message::ColorSet(Some(format!("#{value:06x}")))),
+                );
+            }
+            palette = palette.push(line);
+        }
+        column![
+            palette,
+            Canvas::new(ColorWheel { hsv: self.color_hsv }).width(Length::Fixed(220.0)).height(Length::Fixed(220.0)),
+            text("Яркость").size(FONT_SMALL),
+            iced::widget::slider(0.0..=1.0, v, Message::ColorValue).step(0.01_f32),
+            row![sample, text(code.clone()).size(FONT_UI)].spacing(8),
+            row![text_btn("Применить", Message::ColorSet(Some(code))), text_btn("Авто", Message::ColorSet(None))].spacing(6),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// Выбор размера: наведение на сетку, щелчок вставляет; «+/−» для больших таблиц.
+    fn table_form(&self) -> Element<'_, Message> {
+        let (rows, cols) = self.table_size;
+        let mut grid = Column::new().spacing(2);
+        for r in 1..=8 {
+            let mut line = Row::new().spacing(2);
+            for c in 1..=10 {
+                let on = r <= rows && c <= cols;
+                let cell = container(text("")).width(Length::Fixed(20.0)).height(Length::Fixed(20.0))
+                    .style(move |_: &Theme| container::Style {
+                        background: Some(Background::Color(if on { pal_accent() } else { pal_panel_alt() })),
+                        border: Border { color: pal_border(), width: 1.0, radius: 2.0.into() },
+                        ..Default::default()
+                    });
+                line = line.push(mouse_area(cell).on_enter(Message::TableSize(r, c)).on_press(Message::TableInsert(r, c)));
+            }
+            grid = grid.push(line);
+        }
+        column![
+            grid,
+            row![text(format!("Строк: {rows}")).size(FONT_UI).width(Length::Fill),
+                text_btn("−", Message::TableSize(rows.saturating_sub(1), cols)),
+                text_btn("+", Message::TableSize(rows + 1, cols))].spacing(4),
+            row![text(format!("Столбцов: {cols}")).size(FONT_UI).width(Length::Fill),
+                text_btn("−", Message::TableSize(rows, cols.saturating_sub(1))),
+                text_btn("+", Message::TableSize(rows, cols + 1))].spacing(4),
+            text_btn("Вставить", Message::TableInsert(rows, cols)),
+        ]
+        .spacing(6)
+        .into()
     }
 
     fn view_for_window(&self, id: iced::window::Id) -> Element<'_, Message> {
@@ -7497,6 +8363,113 @@ impl App {
 
 }
 
+fn hsv_color(h: f32, s: f32, v: f32) -> Color {
+    let channel = |n: f32| {
+        let k = (n + h * 6.0) % 6.0;
+        v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    Color::from_rgb(channel(5.0), channel(3.0), channel(1.0))
+}
+
+#[derive(Clone, Copy)]
+enum Guide { Blank, Pass, Tee, Elbow }
+
+struct TreeGuide(Guide);
+
+impl canvas::Program<Message> for TreeGuide {
+    type State = ();
+
+    fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let (x, mid) = (7.0, (bounds.height * 0.5).floor());
+        let down = match self.0 {
+            Guide::Blank => 0.0,
+            Guide::Elbow => mid + 1.0,
+            _ => bounds.height,
+        };
+        frame.fill_rectangle(Point::new(x, 0.0), Size::new(1.5, down), pal_muted());
+        if matches!(self.0, Guide::Tee | Guide::Elbow) {
+            frame.fill_rectangle(Point::new(x, mid), Size::new(bounds.width - x, 1.5), pal_muted());
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+fn tree_guide(kind: Guide, height: f32) -> Element<'static, Message> {
+    Canvas::new(TreeGuide(kind)).width(Length::Fixed(16.0)).height(Length::Fixed(height)).into()
+}
+
+struct ColorWheel {
+    hsv: (f32, f32, f32),
+}
+
+impl canvas::Program<Message> for ColorWheel {
+    type State = bool;
+
+    fn update(&self, pressed: &mut bool, event: canvas::Event, bounds: Rectangle, cursor: iced::mouse::Cursor) -> (event::Status, Option<Message>) {
+        use iced::mouse::{Button, Event as Mouse};
+        match event {
+            canvas::Event::Mouse(Mouse::ButtonPressed(Button::Left)) if cursor.is_over(bounds) => *pressed = true,
+            canvas::Event::Mouse(Mouse::ButtonReleased(Button::Left)) => {
+                *pressed = false;
+                return (event::Status::Ignored, None);
+            }
+            canvas::Event::Mouse(Mouse::CursorMoved { .. }) if *pressed => {}
+            _ => return (event::Status::Ignored, None),
+        }
+        let Some(p) = cursor.position_from(bounds.position()) else { return (event::Status::Ignored, None) };
+        let radius = bounds.width.min(bounds.height) * 0.5;
+        let (dx, dy) = (p.x - radius, p.y - radius);
+        let hue = (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0);
+        let saturation = ((dx * dx + dy * dy).sqrt() / radius).min(1.0);
+        (event::Status::Captured, Some(Message::ColorWheel(hue, saturation)))
+    }
+
+    fn draw(&self, _: &bool, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let radius = bounds.width.min(bounds.height) * 0.5;
+        let at = |h: f32, r: f32| {
+            let a = h * std::f32::consts::TAU;
+            Point::new(radius + a.cos() * r, radius + a.sin() * r)
+        };
+        let (sectors, rings) = (72, 14);
+        for ring in 0..rings {
+            let (r0, r1) = (radius * ring as f32 / rings as f32, radius * (ring + 1) as f32 / rings as f32);
+            for sector in 0..sectors {
+                let (h0, h1) = (sector as f32 / sectors as f32, (sector as f32 + 1.1) / sectors as f32);
+                let cell = canvas::Path::new(|b| {
+                    b.move_to(at(h0, r0));
+                    b.line_to(at(h0, r1));
+                    b.line_to(at(h1, r1));
+                    b.line_to(at(h1, r0));
+                    b.close();
+                });
+                frame.fill(&cell, hsv_color((h0 + h1) * 0.5 % 1.0, (ring as f32 + 0.5) / rings as f32, self.hsv.2));
+            }
+        }
+        let mark = canvas::Path::circle(at(self.hsv.0, self.hsv.1 * radius), 6.0);
+        frame.stroke(&mark, canvas::Stroke::default().with_color(Color::BLACK).with_width(3.0));
+        frame.stroke(&mark, canvas::Stroke::default().with_color(Color::WHITE).with_width(1.5));
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Заголовки документа (главы): номер блока и текст.
+fn heading_blocks(doc: &Document) -> Vec<(usize, u8, String)> {
+    doc.blocks.iter().enumerate().filter_map(|(index, block)| {
+        let Block::Paragraph(p) = block else { return None };
+        let level = p.heading?;
+        if !(1..=4).contains(&level) { return None; }
+        let title: String = p.inlines.iter()
+            .take_while(|inline| !matches!(inline, writer_world_core::document::Inline::LineBreak))
+            .filter_map(|inline| match inline {
+                writer_world_core::document::Inline::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            }).collect();
+        (!title.trim().is_empty()).then(|| (index, level, clip_chars(title.trim(), 40)))
+    }).collect()
+}
+
 struct PageCanvas<'a> {
     doc: &'a Document,
     layout: &'a DocumentLayout,
@@ -7504,6 +8477,42 @@ struct PageCanvas<'a> {
     /// Выделение текста: рисуется полупрозрачной заливкой под буквами.
     selection: Option<(writer_world_core::editor::Position, writer_world_core::editor::Position)>,
     image_handles: &'a HashMap<String, ImageHandle>,
+    dragging: bool,
+    ctrl: bool,
+    hover: Option<&'a str>,
+}
+
+impl<'a> PageCanvas<'a> {
+    /// Лист и координаты на нём под точкой холста.
+    fn locate(&self, p: Point, width: f32) -> (usize, f32, f32) {
+        let (s, left) = page_geometry(width, self.layout.config.page_width);
+        let stride = self.layout.config.page_height * s + SCREEN_GAP;
+        let document_y = (p.y - PAGE_TOP_GAP).max(0.0);
+        let page = (document_y / stride).floor().max(0.0) as usize;
+        (page, (p.x - left) / s, (document_y - page as f32 * stride) / s)
+    }
+
+    fn link_at(&self, page: usize, x: f32, y: f32) -> Option<String> {
+        let m = measurer();
+        let pos = self.layout.position_at(self.doc, &m, page, x, y)?;
+        let caret = self.layout.caret(self.doc, &m, pos)?;
+        if caret.page != page || y < caret.y || y > caret.y + caret.height || (x - caret.x).abs() > 24.0 {
+            return None;
+        }
+        let Some(Block::Paragraph(paragraph)) = self.doc.blocks.get(pos.block) else { return None };
+        let mut start = 0;
+        for inline in &paragraph.inlines {
+            let (len, link) = match inline {
+                writer_world_core::document::Inline::Text { text, style } => (text.chars().count(), style.link.clone()),
+                _ => (1, None),
+            };
+            if pos.offset >= start && pos.offset <= start + len && link.is_some() {
+                return link;
+            }
+            start += len;
+        }
+        None
+    }
 }
 
 impl<'a> canvas::Program<Message> for PageCanvas<'a> {
@@ -7517,11 +8526,27 @@ impl<'a> canvas::Program<Message> for PageCanvas<'a> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> (event::Status, Option<Message>) {
-        if let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event {
+        if let canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) = &event {
+            if self.ctrl && cursor.is_over(bounds) {
+                let up = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => *y,
+                };
+                if up != 0.0 {
+                    return (event::Status::Captured, Some(Message::PageZoom(if up > 0.0 { 10 } else { -10 })));
+                }
+            }
+        }
+        if matches!(event, canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))) && cursor.is_over(bounds) {
             return (event::Status::Captured, Some(Message::EditorMenu));
         }
         if let canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) = event {
             *state = false;
+            if self.dragging {
+                if let Some(p) = cursor.position_in(bounds) {
+                    let (page, x, y) = self.locate(p, bounds.width);
+                    return (event::Status::Captured, Some(Message::DropLink { page, x, y }));
+                }
+            }
         }
         if let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
             if let Some(p) = cursor.position_in(bounds) {
@@ -7551,6 +8576,15 @@ impl<'a> canvas::Program<Message> for PageCanvas<'a> {
                 }
             }
         }
+        if let canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) = event {
+            let link = cursor.position_in(bounds).and_then(|p| {
+                let (page, x, y) = self.locate(p, bounds.width);
+                self.link_at(page, x, y)
+            });
+            if link.as_deref() != self.hover {
+                return (event::Status::Ignored, Some(Message::LinkHover(link)));
+            }
+        }
         (event::Status::Ignored, None)
     }
 
@@ -7575,6 +8609,25 @@ impl<'a> canvas::Program<Message> for PageCanvas<'a> {
             frame.fill_rectangle(Point::new(left, top), Size::new(w, h), Color::WHITE);
             let page_border = canvas::Path::rectangle(Point::new(left, top), Size::new(w, h));
             frame.stroke(&page_border, canvas::Stroke::default().with_color(hex(0xBFC3C8)).with_width(1.2));
+        }
+
+        // Подсказка видна только в действительно пустом документе и не попадает в его содержимое.
+        let document_is_empty = self.doc.blocks.iter().all(|block| match block {
+            Block::Paragraph(paragraph) => paragraph.inlines.is_empty(),
+            _ => false,
+        });
+        if document_is_empty {
+            if let Some(PlacedItem::Lines { lines, .. }) = self.layout.pages.first().and_then(|page| page.items.first()) {
+                if let Some(line) = lines.first() {
+                    frame.fill_text(canvas::Text {
+                        content: "Начните писать здесь...".to_string(),
+                        position: Point::new(left + line.x * s, PAGE_TOP_GAP + line.y * s),
+                        color: pal_muted(),
+                        size: iced::Pixels(12.0 * 4.0 / 3.0 * s),
+                        ..canvas::Text::default()
+                    });
+                }
+            }
         }
 
         let m = measurer();
@@ -7656,31 +8709,23 @@ impl<'a> canvas::Program<Message> for PageCanvas<'a> {
                                         let font = iced::Font {
                                             weight: if style.bold { iced::font::Weight::Bold } else { iced::font::Weight::Normal },
                                             style: if style.italic { iced::font::Style::Italic } else { iced::font::Style::Normal },
-                                            ..iced::Font::DEFAULT
+                                            ..doc_font(&style)
                                         };
-                                        // Keep painter advances identical to layout/hit-testing advances.
-                                        // Drawing a whole shaped run applies kerning/ligatures that fontdue's
-                                        // per-character hit testing does not account for, shifting the caret.
-                                        for ch in text.chars() {
-                                            let glyph = ch.to_string();
-                                            let glyph_width = m.text_width(&glyph, &style) * s;
-                                            frame.fill_text(canvas::Text {
-                                                content: glyph,
-                                                position: Point::new(x, y),
-                                                color,
-                                                size: iced::Pixels(size_pt * 4.0 / 3.0 * s),
-                                                font,
-                                                ..canvas::Text::default()
-                                            });
-                                            if style.underline {
-                                                frame.fill_rectangle(
-                                                    Point::new(x, y + run_height * 0.92),
-                                                    Size::new(glyph_width, (1.0 * s).max(1.0)),
-                                                    color,
-                                                );
-                                            }
-                                            x += glyph_width;
+                                        // Рисуем весь отрезок разом: по одной букве интервалы получаются рваными.
+                                        // Shaping::Basic (по умолчанию) без кернинга, поэтому курсор не съезжает.
+                                        let width = m.text_width(&text, &style) * s;
+                                        if style.underline {
+                                            frame.fill_rectangle(Point::new(x, y + run_height * 0.92), Size::new(width, (1.0 * s).max(1.0)), color);
                                         }
+                                        frame.fill_text(canvas::Text {
+                                            content: text.to_string(),
+                                            position: Point::new(x, y),
+                                            color,
+                                            size: iced::Pixels(size_pt * 4.0 / 3.0 * s),
+                                            font,
+                                            ..canvas::Text::default()
+                                        });
+                                        x += width;
                                     }
                                     LineSegment::Image { src, width, height } => {
                                         let (image_width, image_height) = image_dims(width, height, line.avail);
@@ -7752,21 +8797,18 @@ impl<'a> canvas::Program<Message> for PageCanvas<'a> {
                                                     let font = iced::Font {
                                                         weight: if style.bold { iced::font::Weight::Bold } else { iced::font::Weight::Normal },
                                                         style: if style.italic { iced::font::Style::Italic } else { iced::font::Style::Normal },
-                                                        ..iced::Font::DEFAULT
+                                                        ..doc_font(&style)
                                                     };
-                                                    for ch in text.chars() {
-                                                        let glyph = ch.to_string();
-                                                        let glyph_width = m.text_width(&glyph, &style) * s;
-                                                        frame.fill_text(canvas::Text {
-                                                            content: glyph,
-                                                            position: Point::new(x, y),
-                                                            color,
-                                                            size: iced::Pixels(style.font_size_pt.unwrap_or(12.0) * 4.0 / 3.0 * s),
-                                                            font,
-                                                            ..canvas::Text::default()
-                                                        });
-                                                        x += glyph_width;
-                                                    }
+                                                    let width = m.text_width(&text, &style) * s;
+                                                    frame.fill_text(canvas::Text {
+                                                        content: text.to_string(),
+                                                        position: Point::new(x, y),
+                                                        color,
+                                                        size: iced::Pixels(style.font_size_pt.unwrap_or(12.0) * 4.0 / 3.0 * s),
+                                                        font,
+                                                        ..canvas::Text::default()
+                                                    });
+                                                    x += width;
                                                 }
                                                 LineSegment::Image { src, width, height } => {
                                                     let (image_width, image_height) = image_dims(width, height, line.avail);
@@ -8337,18 +9379,15 @@ impl<'a> canvas::Program<Message> for GraphCanvas<'a> {
             let (outline, outline_w) = if selected || is_target { (pal_accent(), 2.0 * z) } else { (pal_border(), 1.0 * z) };
             frame.stroke(&body, canvas::Stroke::default().with_color(outline).with_width(outline_w));
 
-            // Шапка цветом типа; внутри — пилюля с названием типа.
-            frame.fill(&top_rounded_rect(origin, size.width, CARD_HEADER * z, radius), accent);
+            // Новый дизайн: лёгкая тонированная шапка, цветная полоса сверху и точка типа.
+            frame.fill(&top_rounded_rect(origin, size.width, CARD_HEADER * z, radius), Color { a: 0.14, ..accent });
+            frame.fill_rectangle(Point::new(origin.x + radius, origin.y), Size::new(size.width - 2.0 * radius, 3.0 * z), accent);
+            frame.fill(&canvas::Path::circle(Point::new(origin.x + 14.0 * z, origin.y + 15.0 * z), 4.0 * z), accent);
             let badge = story_node_type(&card.card_type).map_or(card.card_type.as_str(), |t| t.badge).to_uppercase();
-            let badge_w = (badge.chars().count() as f32 * 6.4 + 14.0) * z;
-            frame.fill(
-                &rounded_rect(Point::new(origin.x + 10.0 * z, origin.y + 8.0 * z), Size::new(badge_w, 14.0 * z), 7.0 * z),
-                Color::from_rgba(1.0, 1.0, 1.0, 0.24),
-            );
             frame.fill_text(canvas::Text {
                 content: badge,
-                position: Point::new(origin.x + 17.0 * z, origin.y + 9.5 * z),
-                color: Color::WHITE,
+                position: Point::new(origin.x + 24.0 * z, origin.y + 9.5 * z),
+                color: accent,
                 size: iced::Pixels(10.0 * z),
                 font: iced::Font { weight: iced::font::Weight::Bold, ..iced::Font::DEFAULT },
                 ..canvas::Text::default()
@@ -8382,6 +9421,20 @@ impl<'a> canvas::Program<Message> for GraphCanvas<'a> {
                     ),
                     image,
                 );
+                text_x = 84.0;
+            } else if card.card_type == "character" {
+                // Персонаж без картинки: круглый аватар с первой буквой имени.
+                let center = Point::new(origin.x + 42.0 * z, origin.y + (body_top + 28.0) * z);
+                frame.fill(&canvas::Path::circle(center, 28.0 * z), Color { a: 0.2, ..accent });
+                frame.fill_text(canvas::Text {
+                    content: card.title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(),
+                    position: center,
+                    color: accent,
+                    size: iced::Pixels(22.0 * z),
+                    horizontal_alignment: iced::alignment::Horizontal::Center,
+                    vertical_alignment: iced::alignment::Vertical::Center,
+                    ..canvas::Text::default()
+                });
                 text_x = 84.0;
             }
             let fields = visible_card_fields(card);
