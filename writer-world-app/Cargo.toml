@@ -5,7 +5,7 @@ edition = "2021"
 description = "Интерфейс Writer World на iced (этап 5, граф сюжета)"
 
 [dependencies]
-iced = { version = "0.13", features = ["canvas", "image", "svg", "tokio"] }
+iced = { version = "0.13", features = ["canvas", "image", "svg", "tokio", "lazy"] }
 writer-world-core = { path = "../writer-world-core" }
 serde_json = "1"
 rfd = "0.15"

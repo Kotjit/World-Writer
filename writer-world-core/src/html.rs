@@ -1,152 +1,263 @@
-//! Небольшой HTML-токенизатор для безопасного чтения HTML-фрагментов редактора.
-//! Это не браузерный HTML5-парсер: он сохраняет текст и границы тегов, но
-//! намеренно не выполняет скрипты, CSS или внешние ресурсы.
+//! Небольшой терпимый HTML-токенизатор: достаточно для HTML от Qt (`toHtml`)
+//! и для HTML прежних версий редактора. Не строит дерево и не проверяет вложенность.
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Token {
-    Start { name: String, attrs: Vec<(String, String)>, self_closing: bool },
-    End(String),
+    /// Текст с уже раскодированными сущностями.
     Text(String),
+    Start {
+        name: String,
+        attrs: Vec<(String, String)>,
+        self_closing: bool,
+    },
+    End(String),
 }
 
-pub fn tokenize(input: &str) -> Vec<Token> {
+const VOID: [&str; 11] = [
+    "br", "img", "hr", "meta", "link", "input", "wbr", "col", "area", "base", "source",
+];
+
+pub fn is_void(name: &str) -> bool {
+    VOID.contains(&name)
+}
+
+pub fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+}
+
+pub fn tokenize(src: &str) -> Vec<Token> {
+    let bytes = src.as_bytes();
+    let lower = src.to_ascii_lowercase(); // длина и смещения байтов не меняются
+    let len = bytes.len();
     let mut tokens = Vec::new();
-    let mut rest = input;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("<!--") {
-            if let Some(end) = after.find("-->") { rest = &after[end + 3..]; continue; }
-            break;
-        }
-        if rest.starts_with("<!") || rest.starts_with("<?") {
-            if let Some(end) = rest.find('>') { rest = &rest[end + 1..]; continue; }
-        }
-        if rest.starts_with('<') {
-            if let Some(end) = find_tag_end(rest) {
-                let raw = &rest[1..end];
-                rest = &rest[end + 1..];
-                if let Some(token) = parse_tag(raw) {
-                    let skip_style = matches!(&token, Token::Start { name, self_closing: false, .. } if name == "style" || name == "script");
-                    let closing_name = match &token { Token::Start { name, .. } if skip_style => Some(name.clone()), _ => None };
-                    tokens.push(token);
-                    if let Some(name) = closing_name {
-                        let lower = rest.to_ascii_lowercase();
-                        let needle = format!("</{name}");
-                        if let Some(pos) = lower.find(&needle) {
-                            rest = &rest[pos..];
-                        } else { rest = ""; }
-                    }
-                } else {
-                    tokens.push(Token::Text("<".to_string()));
+    let mut i = 0;
+    while i < len {
+        if bytes[i] == b'<' {
+            if src[i..].starts_with("<!--") {
+                i = match src[i + 4..].find("-->") {
+                    Some(p) => i + 4 + p + 3,
+                    None => len,
+                };
+                continue;
+            }
+            if src[i..].starts_with("<!") || src[i..].starts_with("<?") {
+                i = match src[i..].find('>') {
+                    Some(p) => i + p + 1,
+                    None => len,
+                };
+                continue;
+            }
+            if src[i..].starts_with("</") {
+                let end = match src[i..].find('>') {
+                    Some(p) => i + p,
+                    None => len,
+                };
+                let name = src[i + 2..end].trim().to_ascii_lowercase();
+                if !name.is_empty() {
+                    tokens.push(Token::End(name));
+                }
+                i = (end + 1).min(len);
+                continue;
+            }
+            if i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
+                let (name, attrs, explicit_self_closing, next) = parse_start_tag(src, i);
+                i = next;
+                let self_closing = explicit_self_closing || is_void(&name);
+                let raw_text = !self_closing && (name == "style" || name == "script");
+                let closing = format!("</{name}");
+                tokens.push(Token::Start { name, attrs, self_closing });
+                if raw_text {
+                    // Содержимое style/script не нужно: пропускаем до закрывающего тега.
+                    i = match lower[i..].find(&closing) {
+                        Some(p) => i + p,
+                        None => len,
+                    };
                 }
                 continue;
             }
-            // Символ '<' без корректного завершённого тега — обычный текст.
-            let next = rest[1..].find('<').map(|offset| offset + 1).unwrap_or(rest.len());
-            tokens.push(Token::Text(rest[..next].to_string()));
-            rest = &rest[next..];
-            continue;
         }
-        let next = rest.find('<').unwrap_or(rest.len());
-        let text = decode_entities(&rest[..next]);
-        if !text.is_empty() { tokens.push(Token::Text(text)); }
-        rest = &rest[next..];
+        // Обычный текст (или одиночный «<», не начинающий тег).
+        let from = if bytes[i] == b'<' { i + 1 } else { i };
+        let end = match src[from..].find('<') {
+            Some(p) => from + p,
+            None => len,
+        };
+        tokens.push(Token::Text(decode_entities(&src[i..end])));
+        i = end;
     }
     tokens
 }
 
-fn find_tag_end(input: &str) -> Option<usize> {
-    let mut quote = None;
-    for (index, ch) in input.char_indices().skip(1) {
-        match (quote, ch) {
-            (Some(q), c) if q == c => quote = None,
-            (None, '\'' | '"') => quote = Some(ch),
-            (None, '>') => return Some(index),
-            _ => {}
+fn parse_start_tag(src: &str, start: usize) -> (String, Vec<(String, String)>, bool, usize) {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = start + 1;
+    let name_start = i;
+    while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' && bytes[i] != b'>' {
+        i += 1;
+    }
+    let name = src[name_start..i].to_ascii_lowercase();
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    let mut self_closing = false;
+    loop {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
         }
-    }
-    None
-}
-
-fn parse_tag(raw: &str) -> Option<Token> {
-    let raw = raw.trim();
-    if raw.is_empty() { return None; }
-    if let Some(name) = raw.strip_prefix('/') {
-        let name = name.split_whitespace().next()?.to_ascii_lowercase();
-        return Some(Token::End(name));
-    }
-    if raw.starts_with('!') || raw.starts_with('?') { return None; }
-    let self_closing = raw.ends_with('/');
-    let raw = raw.strip_suffix('/').unwrap_or(raw).trim_end();
-    let name_end = raw.find(char::is_whitespace).unwrap_or(raw.len());
-    let name = raw[..name_end].to_ascii_lowercase();
-    if name.is_empty() { return None; }
-    let attrs = parse_attrs(&raw[name_end..]);
-    Some(Token::Start { name, attrs, self_closing })
-}
-
-fn parse_attrs(mut input: &str) -> Vec<(String, String)> {
-    let mut attrs = Vec::new();
-    while !input.trim_start().is_empty() {
-        input = input.trim_start();
-        let end = input.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(input.len());
-        if end == 0 { input = &input[1..]; continue; }
-        let name = input[..end].to_ascii_lowercase();
-        input = &input[end..];
-        input = input.trim_start();
+        if i >= len {
+            break;
+        }
+        if bytes[i] == b'>' {
+            i += 1;
+            break;
+        }
+        if bytes[i] == b'/' {
+            if i + 1 < len && bytes[i + 1] == b'>' {
+                self_closing = true;
+                i += 2;
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        let key_start = i;
+        while i < len
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let key = src[key_start..i].to_ascii_lowercase();
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
         let mut value = String::new();
-        if let Some(after_eq) = input.strip_prefix('=') {
-            input = after_eq.trim_start();
-            if let Some(quote) = input.chars().next().filter(|c| *c == '\'' || *c == '"') {
-                input = &input[quote.len_utf8()..];
-                if let Some(end) = input.find(quote) { value = decode_entities(&input[..end]); input = &input[end + quote.len_utf8()..]; }
-                else { value = decode_entities(input); input = ""; }
+        if i < len && bytes[i] == b'=' {
+            i += 1;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < len && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                let value_start = i;
+                while i < len && bytes[i] != quote {
+                    i += 1;
+                }
+                value = decode_entities(&src[value_start..i]);
+                if i < len {
+                    i += 1;
+                }
             } else {
-                let end = input.find(char::is_whitespace).unwrap_or(input.len());
-                value = decode_entities(&input[..end]);
-                input = &input[end..];
+                let value_start = i;
+                while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                value = decode_entities(&src[value_start..i]);
             }
         }
-        attrs.push((name, value));
+        if !key.is_empty() {
+            attrs.push((key, value));
+        }
     }
-    attrs
+    (name, attrs, self_closing, i)
 }
 
-pub fn decode_entities(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut rest = input;
+pub fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
     while let Some(pos) = rest.find('&') {
-        output.push_str(&rest[..pos]);
-        rest = &rest[pos + 1..];
-        let Some(end) = rest.find(';') else { output.push('&'); continue; };
-        let entity = &rest[..end];
-        let decoded = match entity {
-            "amp" => Some('&'), "lt" => Some('<'), "gt" => Some('>'),
-            "quot" => Some('"'), "apos" => Some('\''), "nbsp" => Some('\u{a0}'),
-            _ if entity.starts_with("#x") || entity.starts_with("#X") => u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32),
-            _ if entity.starts_with('#') => entity[1..].parse::<u32>().ok().and_then(char::from_u32),
-            _ => None,
-        };
-        if let Some(ch) = decoded { output.push(ch); }
-        else { output.push('&'); output.push_str(entity); output.push(';'); }
-        rest = &rest[end + 1..];
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        let window_end = after.char_indices().nth(12).map_or(after.len(), |(idx, _)| idx);
+        let decoded = after[..window_end].find(';').and_then(|semi| {
+            decode_entity(&after[..semi]).map(|c| (c, semi))
+        });
+        match decoded {
+            Some((c, semi)) => {
+                out.push(c);
+                rest = &after[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = after;
+            }
+        }
     }
-    output.push_str(rest);
-    output
+    out.push_str(rest);
+    out
 }
 
-pub fn escape_text(input: &str) -> String {
-    input.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+fn decode_entity(name: &str) -> Option<char> {
+    if let Some(number) = name.strip_prefix('#') {
+        let code = if let Some(hex) = number.strip_prefix('x').or_else(|| number.strip_prefix('X')) {
+            u32::from_str_radix(hex, 16).ok()?
+        } else {
+            number.parse::<u32>().ok()?
+        };
+        return char::from_u32(code);
+    }
+    Some(match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => '\u{a0}',
+        "laquo" => '«',
+        "raquo" => '»',
+        "mdash" => '—',
+        "ndash" => '–',
+        "hellip" => '…',
+        "copy" => '©',
+        _ => return None,
+    })
 }
 
-pub fn escape_attr(input: &str) -> String {
-    escape_text(input).replace('"', "&quot;").replace('\'', "&#39;")
+pub fn escape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
-pub fn parse_css(input: &str) -> Vec<(String, String)> {
-    input.split(';').filter_map(|declaration| {
-        let (name, value) = declaration.split_once(':')?;
-        let name = name.trim().to_ascii_lowercase();
-        let value = value.trim();
-        if name.is_empty() || value.is_empty() { None } else { Some((name, value.to_string())) }
-    }).collect()
+pub fn escape_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Разбирает содержимое атрибута `style` в пары (свойство в нижнем регистре, значение).
+pub fn parse_css(style: &str) -> Vec<(String, String)> {
+    style
+        .split(';')
+        .filter_map(|declaration| {
+            let (key, value) = declaration.split_once(':')?;
+            let key = key.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                None
+            } else {
+                Some((key, value.trim().to_string()))
+            }
+        })
+        .collect()
 }

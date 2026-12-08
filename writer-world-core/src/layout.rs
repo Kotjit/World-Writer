@@ -1,125 +1,1006 @@
-//! Примитивы измерения и переноса текста для постраничного редактора.
+//! Раскладка документа по листам A4: переносы строк, абзацы, списки, таблицы, разрывы страниц.
+//!
+//! Размеры текста даёт `TextMeasurer`: в приложении это измеритель на реальном шрифте,
+//! в тестах — `FixedMeasurer`. Единицы — px при 96 dpi (1 pt = 4/3 px), как в `a4_layout`.
 
-use crate::document::{CharStyle, Document, Paragraph};
+use crate::a4_layout::{A4_HEIGHT_PX, A4_PAGE_MARGIN_PX, A4_WIDTH_PX};
+use crate::document::*;
+use crate::editor::{paragraph_len, CellPos, Position};
+use crate::html::attr;
 
-/// Абстракция измерения текста. Реализация может использовать системные шрифты
-/// или детерминированный измеритель для тестов.
 pub trait TextMeasurer {
+    /// Ширина текста в px.
     fn text_width(&self, text: &str, style: &CharStyle) -> f32;
+    /// Высота строки в px.
     fn line_height(&self, style: &CharStyle) -> f32;
 }
 
-/// Простая приблизительная метрика для тестов и систем без доступных шрифтов.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FixedMeasurer;
+/// Измеритель с одинаковой шириной всех символов: для тестов и как запасной вариант.
+#[derive(Debug, Clone, Copy)]
+pub struct FixedMeasurer {
+    pub default_size_pt: f32,
+    /// Ширина символа в долях размера шрифта.
+    pub advance_em: f32,
+    pub line_height_em: f32,
+}
+
+impl Default for FixedMeasurer {
+    fn default() -> Self {
+        FixedMeasurer { default_size_pt: DEFAULT_FONT_SIZE_PT, advance_em: 0.5, line_height_em: 1.2 }
+    }
+}
+
+impl FixedMeasurer {
+    fn size_px(&self, style: &CharStyle) -> f32 {
+        style.font_size_pt.unwrap_or(self.default_size_pt) * 4.0 / 3.0
+    }
+}
 
 impl TextMeasurer for FixedMeasurer {
     fn text_width(&self, text: &str, style: &CharStyle) -> f32 {
-        let size = style.effective_font_size_pt() * 4.0 / 3.0;
-        text.chars().map(|ch| {
-            if ch == '\t' { size * 2.0 }
-            else if ch.is_ascii_whitespace() { size * 0.28 }
-            else if ch.is_ascii_punctuation() { size * 0.34 }
-            else if ch.is_ascii() { size * 0.52 }
-            else { size * 0.58 }
-        }).sum()
+        text.chars().count() as f32 * self.size_px(style) * self.advance_em
     }
 
     fn line_height(&self, style: &CharStyle) -> f32 {
-        style.effective_font_size_pt() * 4.0 / 3.0 * 1.2
+        self.size_px(style) * self.line_height_em
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutConfig {
+    pub page_width: f32,
+    pub page_height: f32,
+    pub margin: f32,
+    /// Отступ списка на один уровень.
+    pub list_indent: f32,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        LayoutConfig {
+            page_width: A4_WIDTH_PX as f32,
+            page_height: A4_HEIGHT_PX as f32,
+            margin: A4_PAGE_MARGIN_PX as f32,
+            list_indent: 24.0,
+        }
+    }
+}
+
+const TABLE_MARGIN: f32 = 10.0;
+
+/// Одна строка текста. Все координаты — в px от левого верхнего угла листа.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LaidOutLine {
-    pub text: String,
+pub struct LineLayout {
+    /// Диапазон атомов абзаца `[start, end)`.
+    pub start: usize,
+    pub end: usize,
+    pub x: f32,
+    pub y: f32,
     pub width: f32,
     pub height: f32,
-    pub paragraph_index: usize,
-    pub first_in_paragraph: bool,
+    /// Доступная ширина абзаца (нужна для размера картинок).
+    pub avail: f32,
+    /// Маркер списка у первой строки пункта.
+    pub marker: Option<String>,
     pub last_in_paragraph: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellBlockLayout {
+    /// Номер блока внутри ячейки.
+    pub block: usize,
+    pub lines: Vec<LineLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellLayout {
+    /// Индекс исходной строки и ячейки в `Table::rows`; сохраняется при разбиении таблицы по страницам.
+    pub source_cell: usize,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub blocks: Vec<CellBlockLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowLayout {
+    /// Индекс исходной строки в `Table::rows`.
+    pub source_row: usize,
+    pub y: f32,
+    pub height: f32,
+    pub cells: Vec<CellLayout>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlacedItem {
+    /// Подряд идущие строки абзаца верхнего уровня на этом листе.
+    Lines { block: usize, lines: Vec<LineLayout> },
+    /// Таблица или её часть (строки, поместившиеся на этот лист).
+    Table { block: usize, x: f32, y: f32, width: f32, height: f32, rows: Vec<RowLayout> },
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct TextLayout {
-    pub lines: Vec<LaidOutLine>,
-    pub total_height: f32,
-    pub max_width: f32,
+pub struct PageLayout {
+    pub items: Vec<PlacedItem>,
 }
 
-/// Переносит текст на строки по словам. Слово длиннее доступной ширины
-/// делится по символам, чтобы ни одна строка не выходила за границу.
-pub fn wrap_text<M: TextMeasurer>(text: &str, max_width: f32, style: &CharStyle, measurer: &M) -> Vec<(String, f32)> {
-    let width_limit = if max_width.is_finite() { max_width.max(1.0) } else { 1.0 };
-    if text.is_empty() {
-        return vec![(String::new(), 0.0)];
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentLayout {
+    pub pages: Vec<PageLayout>,
+    pub config: LayoutConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CaretRect {
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub height: f32,
+}
+
+// ---- Маркеры списков ------------------------------------------------------------------------
+
+fn alpha_label(mut n: usize, upper: bool) -> String {
+    let base = if upper { b'A' } else { b'a' };
+    let mut letters = Vec::new();
+    while n > 0 {
+        n -= 1;
+        letters.push((base + (n % 26) as u8) as char);
+        n /= 26;
     }
-    let mut output = Vec::new();
-    let mut line = String::new();
-    let mut line_width = 0.0;
-    for word in text.split_whitespace() {
-        let word_width = measurer.text_width(word, style);
-        let space_width = if line.is_empty() { 0.0 } else { measurer.text_width(" ", style) };
-        if !line.is_empty() && line_width + space_width + word_width <= width_limit {
-            line.push(' ');
-            line.push_str(word);
-            line_width += space_width + word_width;
-            continue;
+    letters.iter().rev().collect()
+}
+
+fn roman_label(mut n: usize, upper: bool) -> String {
+    const TABLE: [(usize, &str); 13] = [
+        (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
+        (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
+    ];
+    let mut out = String::new();
+    for (value, text) in TABLE {
+        while n >= value {
+            out.push_str(text);
+            n -= value;
         }
-        if !line.is_empty() {
-            output.push((std::mem::take(&mut line), line_width));
-            line_width = 0.0;
+    }
+    if upper { out.to_uppercase() } else { out }
+}
+
+/// Маркер пункта списка: «•», «1.», «a.», «IV.» и т. д.; `None`, если блок не пункт списка.
+pub fn list_marker(blocks: &[Block], index: usize) -> Option<String> {
+    let Some(Block::Paragraph(paragraph)) = blocks.get(index) else {
+        return None;
+    };
+    let info = paragraph.list?;
+    if !info.kind.is_ordered() {
+        let bullet = match info.kind {
+            ListKind::Circle => "◦",
+            ListKind::Square => "▪",
+            _ => "•",
+        };
+        return Some(bullet.to_string());
+    }
+    let mut number = 1usize;
+    let mut i = index;
+    while i > 0 {
+        i -= 1;
+        let Block::Paragraph(other) = &blocks[i] else {
+            break;
+        };
+        match other.list {
+            Some(l) if l.level > info.level => continue,
+            Some(l) if l.level == info.level && l.kind == info.kind => number += 1,
+            _ => break,
         }
-        if word_width <= width_limit {
-            line.push_str(word);
-            line_width = word_width;
-            continue;
-        }
-        let mut piece = String::new();
-        let mut piece_width = 0.0;
-        for ch in word.chars() {
-            let char_width = measurer.text_width(&ch.to_string(), style);
-            if !piece.is_empty() && piece_width + char_width > width_limit {
-                output.push((std::mem::take(&mut piece), piece_width));
-                piece_width = 0.0;
+    }
+    let label = match info.kind {
+        ListKind::LowerAlpha => alpha_label(number, false),
+        ListKind::UpperAlpha => alpha_label(number, true),
+        ListKind::LowerRoman => roman_label(number, false),
+        ListKind::UpperRoman => roman_label(number, true),
+        _ => number.to_string(),
+    };
+    Some(format!("{label}."))
+}
+
+// ---- Строки абзаца ----------------------------------------------------------------------------
+
+enum ItemKind {
+    Word,
+    Image,
+    Break,
+}
+
+struct Item {
+    kind: ItemKind,
+    len: usize,
+    full: f32,
+    fit: f32,
+    height: f32,
+}
+
+struct RawLine {
+    start: usize,
+    end: usize,
+    text_width: f32,
+    height: f32,
+}
+
+/// Размер картинки: без заданных размеров — 200 px по ширине, слишком широкая сжимается.
+pub fn image_dims(width: Option<f32>, height: Option<f32>, max_width: f32) -> (f32, f32) {
+    let mut w = width.unwrap_or(200.0).max(1.0);
+    let mut h = height.unwrap_or(w * 0.75).max(1.0);
+    if w > max_width && max_width > 0.0 {
+        let scale = max_width / w;
+        w = max_width;
+        h *= scale;
+    }
+    (w, h)
+}
+
+fn split_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_spaces = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            current.push(c);
+            in_spaces = true;
+        } else {
+            if in_spaces {
+                tokens.push(std::mem::take(&mut current));
+                in_spaces = false;
             }
-            piece.push(ch);
-            piece_width += char_width;
+            current.push(c);
         }
-        line = piece;
-        line_width = piece_width;
     }
-    if !line.is_empty() || output.is_empty() {
-        output.push((line, line_width));
+    if !current.is_empty() {
+        tokens.push(current);
     }
-    output
+    tokens
 }
 
-/// Строит базовую раскладку документа без учёта сложных HTML-вставок.
-pub fn layout_document<M: TextMeasurer>(document: &Document, width: f32, measurer: &M) -> TextLayout {
-    let mut result = TextLayout::default();
-    for (paragraph_index, paragraph) in document.paragraphs.iter().enumerate() {
-        layout_paragraph(paragraph, paragraph_index, width, measurer, &mut result);
+fn split_long_word(word: &str, style: &CharStyle, avail: f32, m: &dyn TextMeasurer) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for c in word.chars() {
+        let mut probe = current.clone();
+        probe.push(c);
+        if !current.is_empty() && m.text_width(&probe, style) > avail {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.push(c);
     }
-    result
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
 }
 
-fn layout_paragraph<M: TextMeasurer>(paragraph: &Paragraph, paragraph_index: usize, width: f32, measurer: &M, result: &mut TextLayout) {
-    let text = paragraph.plain_text();
-    let style = paragraph.runs.first().map(|run| &run.style).cloned().unwrap_or_default();
-    let wrapped = wrap_text(&text, width, &style, measurer);
-    let line_height = measurer.line_height(&style);
-    let count = wrapped.len();
-    for (index, (text, line_width)) in wrapped.into_iter().enumerate() {
-        result.max_width = result.max_width.max(line_width);
-        result.total_height += line_height;
-        result.lines.push(LaidOutLine {
-            text,
-            width: line_width,
-            height: line_height,
-            paragraph_index,
-            first_in_paragraph: index == 0,
-            last_in_paragraph: index + 1 == count,
+fn build_items(paragraph: &Paragraph, avail: f32, m: &dyn TextMeasurer) -> Vec<Item> {
+    let mut items = Vec::new();
+    for inline in &paragraph.inlines {
+        match inline {
+            Inline::Text { text, style } => {
+                let height = m.line_height(style);
+                for token in split_tokens(text) {
+                    let trimmed = token.trim_end();
+                    let fit = m.text_width(trimmed, style);
+                    if avail > 0.0 && fit > avail {
+                        let spaces = token[trimmed.len()..].to_string();
+                        let chunks = split_long_word(trimmed, style, avail, m);
+                        let count = chunks.len();
+                        for (i, mut piece) in chunks.into_iter().enumerate() {
+                            if i + 1 == count {
+                                piece.push_str(&spaces);
+                            }
+                            items.push(Item {
+                                kind: ItemKind::Word,
+                                len: piece.chars().count(),
+                                full: m.text_width(&piece, style),
+                                fit: m.text_width(piece.trim_end(), style),
+                                height,
+                            });
+                        }
+                    } else {
+                        items.push(Item {
+                            kind: ItemKind::Word,
+                            len: token.chars().count(),
+                            full: m.text_width(&token, style),
+                            fit,
+                            height,
+                        });
+                    }
+                }
+            }
+            Inline::Image { width, height, .. } => {
+                let (w, h) = image_dims(*width, *height, avail);
+                items.push(Item { kind: ItemKind::Image, len: 1, full: w, fit: w, height: h });
+            }
+            Inline::LineBreak => {
+                items.push(Item {
+                    kind: ItemKind::Break,
+                    len: 1,
+                    full: 0.0,
+                    fit: 0.0,
+                    height: m.line_height(&CharStyle::default()),
+                });
+            }
+        }
+    }
+    items
+}
+
+fn break_lines(items: &[Item], avail: f32, first_indent: f32, default_height: f32) -> Vec<RawLine> {
+    let mut lines: Vec<RawLine> = Vec::new();
+    let mut offset = 0usize;
+    let mut line_start = 0usize;
+    let mut full = 0.0f32;
+    let mut trailing = 0.0f32;
+    let mut height = 0.0f32;
+    let mut count = 0usize;
+    for item in items {
+        let line_avail = if lines.is_empty() { avail - first_indent } else { avail };
+        if let ItemKind::Break = item.kind {
+            height = height.max(item.height);
+            offset += item.len;
+            lines.push(RawLine {
+                start: line_start,
+                end: offset,
+                text_width: (full - trailing).max(0.0),
+                height: if height > 0.0 { height } else { default_height },
+            });
+            line_start = offset;
+            full = 0.0;
+            height = 0.0;
+            count = 0;
+            continue;
+        }
+        if count > 0 && full + item.fit > line_avail {
+            lines.push(RawLine {
+                start: line_start,
+                end: offset,
+                text_width: (full - trailing).max(0.0),
+                height: if height > 0.0 { height } else { default_height },
+            });
+            line_start = offset;
+            full = 0.0;
+            height = 0.0;
+            count = 0;
+        }
+        full += item.full;
+        trailing = item.full - item.fit;
+        height = height.max(item.height);
+        count += 1;
+        offset += item.len;
+    }
+    lines.push(RawLine {
+        start: line_start,
+        end: offset,
+        text_width: (full - trailing).max(0.0),
+        height: if height > 0.0 { height } else { default_height },
+    });
+    lines
+}
+
+struct ParaGeometry {
+    lines: Vec<(RawLine, f32)>,
+    top: f32,
+    bottom: f32,
+    avail: f32,
+}
+
+fn paragraph_geometry(
+    paragraph: &Paragraph,
+    container_x: f32,
+    container_width: f32,
+    config: &LayoutConfig,
+    m: &dyn TextMeasurer,
+) -> ParaGeometry {
+    let margin_left = paragraph.style.margin_left.unwrap_or(0.0);
+    let margin_right = paragraph.style.margin_right.unwrap_or(0.0);
+    let list_indent = paragraph.list.map_or(0.0, |l| l.level.max(1) as f32 * config.list_indent);
+    let left_x = container_x + margin_left + list_indent;
+    let avail = (container_width - margin_left - margin_right - list_indent).max(1.0);
+    // Красная строка отключена: сохранённый в странице text-indent не сдвигает первую строку абзаца.
+    let indent = 0.0_f32;
+    let align = paragraph.style.align;
+    let first_indent = if matches!(align, Some(Align::Center) | Some(Align::Right)) { 0.0 } else { indent };
+    let items = build_items(paragraph, avail, m);
+    let default_height = m.line_height(&CharStyle::default());
+    let raw = break_lines(&items, avail, first_indent, default_height);
+    let lines = raw
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let slack = (avail - line.text_width).max(0.0);
+            let x = match align {
+                Some(Align::Center) => left_x + slack / 2.0,
+                Some(Align::Right) => left_x + slack,
+                _ => left_x + if index == 0 { first_indent } else { 0.0 },
+            };
+            (line, x)
+        })
+        .collect();
+    ParaGeometry {
+        lines,
+        top: paragraph.style.margin_top.unwrap_or(0.0),
+        bottom: paragraph.style.margin_bottom.unwrap_or(0.0),
+        avail,
+    }
+}
+
+// ---- Таблицы ------------------------------------------------------------------------------------
+
+struct CellTemplate {
+    source_cell: usize,
+    x: f32,
+    width: f32,
+    blocks: Vec<CellBlockLayout>,
+}
+
+struct RowTemplate {
+    source_row: usize,
+    height: f32,
+    cells: Vec<CellTemplate>,
+}
+
+fn table_row_templates(
+    table: &Table,
+    origin_x: f32,
+    inner_width: f32,
+    config: &LayoutConfig,
+    m: &dyn TextMeasurer,
+) -> Vec<RowTemplate> {
+    let columns = table
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|c| c.colspan().max(1) as usize).sum::<usize>())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let column_width = inner_width / columns as f32;
+    let padding = attr(&table.attrs, "cellpadding")
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .unwrap_or(4.0)
+        .max(2.0);
+    let default_height = m.line_height(&CharStyle::default());
+    let mut rows = Vec::new();
+    for (source_row, row) in table.rows.iter().enumerate() {
+        let mut column = 0usize;
+        let mut cells = Vec::new();
+        let mut row_height = default_height + 2.0 * padding;
+        for (source_cell, cell) in row.iter().enumerate() {
+            let span = cell.colspan().max(1) as usize;
+            let x = origin_x + column as f32 * column_width;
+            let width = span as f32 * column_width;
+            column += span;
+            let mut blocks = Vec::new();
+            let mut y = padding;
+            let mut previous_bottom = 0.0f32;
+            for (block_index, block) in cell.blocks.iter().enumerate() {
+                let Block::Paragraph(paragraph) = block else {
+                    continue;
+                };
+                let geometry = paragraph_geometry(paragraph, x + padding, width - 2.0 * padding, config, m);
+                let count = geometry.lines.len();
+                let mut lines = Vec::new();
+                for (i, (raw, line_x)) in geometry.lines.into_iter().enumerate() {
+                    let gap = if i == 0 {
+                        if y > padding { previous_bottom.max(geometry.top) } else { geometry.top }
+                    } else {
+                        0.0
+                    };
+                    lines.push(LineLayout {
+                        start: raw.start,
+                        end: raw.end,
+                        x: line_x,
+                        y: y + gap,
+                        width: raw.text_width,
+                        height: raw.height,
+                        avail: geometry.avail,
+                        marker: None,
+                        last_in_paragraph: i + 1 == count,
+                    });
+                    y += gap + raw.height;
+                }
+                previous_bottom = geometry.bottom;
+                blocks.push(CellBlockLayout { block: block_index, lines });
+            }
+            let height = y + padding;
+            row_height = row_height.max(height);
+            cells.push(CellTemplate { source_cell, x, width, blocks });
+        }
+        rows.push(RowTemplate { source_row, height: row_height, cells });
+    }
+    rows
+}
+
+fn place_row(template: &RowTemplate, top: f32) -> RowLayout {
+    RowLayout {
+        source_row: template.source_row,
+        y: top,
+        height: template.height,
+        cells: template
+            .cells
+            .iter()
+            .map(|cell| CellLayout {
+                source_cell: cell.source_cell,
+                x: cell.x,
+                y: top,
+                width: cell.width,
+                height: template.height,
+                blocks: cell
+                    .blocks
+                    .iter()
+                    .map(|b| CellBlockLayout {
+                        block: b.block,
+                        lines: b.lines.iter().map(|l| LineLayout { y: l.y + top, ..l.clone() }).collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+// ---- Постраничная раскладка ---------------------------------------------------------------------
+
+fn flush_lines(pages: &mut Vec<PageLayout>, block: usize, lines: &mut Vec<LineLayout>) {
+    if lines.is_empty() {
+        return;
+    }
+    if let Some(page) = pages.last_mut() {
+        page.items.push(PlacedItem::Lines { block, lines: std::mem::take(lines) });
+    }
+}
+
+fn flush_rows(pages: &mut Vec<PageLayout>, block: usize, rows: &mut Vec<RowLayout>, config: &LayoutConfig) {
+    if rows.is_empty() {
+        return;
+    }
+    let y = rows[0].y;
+    let height: f32 = rows.iter().map(|r| r.height).sum();
+    if let Some(page) = pages.last_mut() {
+        page.items.push(PlacedItem::Table {
+            block,
+            x: config.margin,
+            y,
+            width: config.page_width - 2.0 * config.margin,
+            height,
+            rows: std::mem::take(rows),
         });
     }
+}
+
+fn start_page(pages: &mut Vec<PageLayout>, y: &mut f32, previous_bottom: &mut f32) {
+    pages.push(PageLayout::default());
+    *y = 0.0;
+    *previous_bottom = 0.0;
+}
+
+impl DocumentLayout {
+    pub fn compute(doc: &Document, config: LayoutConfig, m: &dyn TextMeasurer) -> DocumentLayout {
+        let content_height = config.page_height - 2.0 * config.margin;
+        let content_width = config.page_width - 2.0 * config.margin;
+        let mut pages = vec![PageLayout::default()];
+        let mut y = 0.0f32;
+        let mut previous_bottom = 0.0f32;
+
+        for (index, block) in doc.blocks.iter().enumerate() {
+            let page_has_content = pages.last().map_or(false, |p| !p.items.is_empty());
+            match block {
+                Block::PageBreak => {
+                    if page_has_content {
+                        start_page(&mut pages, &mut y, &mut previous_bottom);
+                    }
+                }
+                Block::Paragraph(paragraph) => {
+                    if paragraph.style.page_break_before && page_has_content {
+                        start_page(&mut pages, &mut y, &mut previous_bottom);
+                    }
+                    let geometry = paragraph_geometry(paragraph, config.margin, content_width, &config, m);
+                    let marker = list_marker(&doc.blocks, index);
+                    let count = geometry.lines.len();
+                    let mut placed: Vec<LineLayout> = Vec::new();
+                    for (i, (raw, line_x)) in geometry.lines.into_iter().enumerate() {
+                        let first_gap = if y > 0.0 { previous_bottom.max(geometry.top) } else { geometry.top };
+                        let mut gap = if i == 0 { first_gap } else { 0.0 };
+                        if y > 0.0 && y + gap + raw.height > content_height {
+                            flush_lines(&mut pages, index, &mut placed);
+                            start_page(&mut pages, &mut y, &mut previous_bottom);
+                            gap = if i == 0 { geometry.top } else { 0.0 };
+                        }
+                        placed.push(LineLayout {
+                            start: raw.start,
+                            end: raw.end,
+                            x: line_x,
+                            y: config.margin + y + gap,
+                            width: raw.text_width,
+                            height: raw.height,
+                            avail: geometry.avail,
+                            marker: if i == 0 { marker.clone() } else { None },
+                            last_in_paragraph: i + 1 == count,
+                        });
+                        y += gap + raw.height;
+                    }
+                    flush_lines(&mut pages, index, &mut placed);
+                    previous_bottom = geometry.bottom;
+                }
+                Block::Table(table) => {
+                    let templates = table_row_templates(table, config.margin, content_width, &config, m);
+                    let mut rows: Vec<RowLayout> = Vec::new();
+                    let mut gap = if y > 0.0 { previous_bottom.max(TABLE_MARGIN) } else { TABLE_MARGIN };
+                    for template in &templates {
+                        if y > 0.0 && y + gap + template.height > content_height {
+                            flush_rows(&mut pages, index, &mut rows, &config);
+                            start_page(&mut pages, &mut y, &mut previous_bottom);
+                            gap = 0.0;
+                        }
+                        rows.push(place_row(template, config.margin + y + gap));
+                        y += gap + template.height;
+                        gap = 0.0;
+                    }
+                    flush_rows(&mut pages, index, &mut rows, &config);
+                    previous_bottom = TABLE_MARGIN;
+                }
+            }
+        }
+        DocumentLayout { pages, config }
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len().max(1)
+    }
+
+    /// Строки абзацев верхнего уровня в порядке документа: (лист, блок, строка).
+    fn paragraph_lines(&self) -> Vec<(usize, usize, &LineLayout)> {
+        let mut out = Vec::new();
+        for (page_index, page) in self.pages.iter().enumerate() {
+            for item in &page.items {
+                if let PlacedItem::Lines { block, lines } = item {
+                    for line in lines {
+                        out.push((page_index, *block, line));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn line_for_position<'a>(
+        lines: &[(usize, usize, &'a LineLayout)],
+        position: Position,
+    ) -> Option<(usize, &'a LineLayout)> {
+        let mine: Vec<&(usize, usize, &'a LineLayout)> =
+            lines.iter().filter(|(_, block, _)| *block == position.block).collect();
+        for (i, entry) in mine.iter().enumerate() {
+            let line = entry.2;
+            let last = i + 1 == mine.len();
+            if position.offset >= line.start && (position.offset < line.end || (last && position.offset <= line.end)) {
+                return Some((entry.0, line));
+            }
+        }
+        mine.last().map(|entry| (entry.0, entry.2))
+    }
+
+    /// Прямоугольник курсора для позиции.
+    pub fn caret(&self, doc: &Document, m: &dyn TextMeasurer, position: Position) -> Option<CaretRect> {
+        let Some(Block::Paragraph(paragraph)) = doc.blocks.get(position.block) else {
+            return None;
+        };
+        let lines = self.paragraph_lines();
+        let (page, line) = Self::line_for_position(&lines, position)?;
+        let offset = position.offset.clamp(line.start, line.end);
+        let widths = atom_widths(paragraph, line.start, offset, m, line.avail);
+        let x = line.x + widths.iter().sum::<f32>();
+        Some(CaretRect { page, x, y: line.y, height: line.height })
+    }
+
+    /// Позиция под точкой (x, y) на листе `page`; точка вне текста даёт ближайшую строку.
+    pub fn position_at(&self, doc: &Document, m: &dyn TextMeasurer, page: usize, x: f32, y: f32) -> Option<Position> {
+        let lines: Vec<(usize, usize, &LineLayout)> =
+            self.paragraph_lines().into_iter().filter(|(p, _, _)| *p == page).collect();
+        let (_, block, line) = lines
+            .iter()
+            .find(|(_, _, l)| y >= l.y && y < l.y + l.height)
+            .or_else(|| {
+                lines.iter().min_by(|a, b| {
+                    let da = (y - (a.2.y + a.2.height / 2.0)).abs();
+                    let db = (y - (b.2.y + b.2.height / 2.0)).abs();
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                })
+            })?;
+        let Some(Block::Paragraph(paragraph)) = doc.blocks.get(*block) else {
+            return None;
+        };
+        let widths = atom_widths(paragraph, line.start, line.end, m, line.avail);
+        let mut offset = line.start + widths.len();
+        let mut cursor_x = line.x;
+        for (i, width) in widths.iter().enumerate() {
+            if x < cursor_x + width / 2.0 {
+                offset = line.start + i;
+                break;
+            }
+            cursor_x += width;
+        }
+        // На мягком переносе курсор остаётся в конце своей строки, а не в начале следующей.
+        if !line.last_in_paragraph && offset >= line.end {
+            offset = line.end.saturating_sub(1).max(line.start);
+        }
+        Some(Position { block: *block, offset })
+    }
+
+    /// Начало и конец визуальной строки, на которой стоит курсор (для Home/End).
+    pub fn line_bounds(&self, position: Position) -> Option<(Position, Position)> {
+        let lines = self.paragraph_lines();
+        let (_, line) = Self::line_for_position(&lines, position)?;
+        let end = if line.last_in_paragraph { line.end } else { line.end.saturating_sub(1).max(line.start) };
+        Some((
+            Position { block: position.block, offset: line.start },
+            Position { block: position.block, offset: end },
+        ))
+    }
+
+    /// Курсор на строку выше (`direction` = -1) или ниже (1) с сохранением горизонтали `goal_x`.
+    pub fn vertical_move(
+        &self,
+        doc: &Document,
+        m: &dyn TextMeasurer,
+        position: Position,
+        direction: i32,
+        goal_x: Option<f32>,
+    ) -> Option<(Position, f32)> {
+        let caret = self.caret(doc, m, position)?;
+        let goal = goal_x.unwrap_or(caret.x);
+        let lines = self.paragraph_lines();
+        let (page, line) = Self::line_for_position(&lines, position)?;
+        let current = lines.iter().position(|(p, _, l)| *p == page && std::ptr::eq(*l, line))?;
+        let target = if direction < 0 { current.checked_sub(1)? } else { current + 1 };
+        let (target_page, _, target_line) = lines.get(target)?;
+        let probe_y = target_line.y + target_line.height / 2.0;
+        let found = self.position_at(doc, m, *target_page, goal, probe_y)?;
+        Some((found, goal))
+    }
+}
+
+/// Ширины атомов абзаца в диапазоне `[start, end)`.
+fn atom_widths(paragraph: &Paragraph, start: usize, end: usize, m: &dyn TextMeasurer, max_image: f32) -> Vec<f32> {
+    let mut widths = Vec::new();
+    let mut pos = 0usize;
+    for inline in &paragraph.inlines {
+        match inline {
+            Inline::Text { text, style } => {
+                for c in text.chars() {
+                    if pos >= end {
+                        return widths;
+                    }
+                    if pos >= start {
+                        let mut buffer = [0u8; 4];
+                        widths.push(m.text_width(c.encode_utf8(&mut buffer), style));
+                    }
+                    pos += 1;
+                }
+            }
+            Inline::Image { width, height, .. } => {
+                if pos >= end {
+                    return widths;
+                }
+                if pos >= start {
+                    widths.push(image_dims(*width, *height, max_image).0);
+                }
+                pos += 1;
+            }
+            Inline::LineBreak => {
+                if pos >= end {
+                    return widths;
+                }
+                if pos >= start {
+                    widths.push(0.0);
+                }
+                pos += 1;
+            }
+        }
+    }
+    widths
+}
+
+/// Сколько абзацев верхнего уровня и атомов в документе (для статуса и тестов).
+pub fn document_atom_count(doc: &Document) -> usize {
+    doc.blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => paragraph_len(p),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Текст атомов `[start, end)` абзаца; картинки и переносы строк символов не дают.
+pub fn line_text(paragraph: &Paragraph, start: usize, end: usize) -> String {
+    let mut out = String::new();
+    let mut pos = 0usize;
+    for inline in &paragraph.inlines {
+        match inline {
+            Inline::Text { text, .. } => {
+                for c in text.chars() {
+                    if pos >= start && pos < end {
+                        out.push(c);
+                    }
+                    pos += 1;
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    out
+}
+
+/// Текст строки, разрезанный на куски одинакового стиля (для отрисовки жирного, курсива и цвета).
+pub fn line_runs(paragraph: &Paragraph, start: usize, end: usize) -> Vec<(String, CharStyle)> {
+    let mut runs: Vec<(String, CharStyle)> = Vec::new();
+    let mut pos = 0usize;
+    for inline in &paragraph.inlines {
+        match inline {
+            Inline::Text { text, style } => {
+                for c in text.chars() {
+                    if pos >= start && pos < end {
+                        match runs.last_mut() {
+                            Some((run, last)) if last == style => run.push(c),
+                            _ => runs.push((c.to_string(), style.clone())),
+                        }
+                    }
+                    pos += 1;
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    runs
+}
+
+
+/// Фрагмент строки документа: текстовый запуск или встроенное изображение.
+/// Порядок элементов сохраняется для корректной отрисовки Canvas.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LineSegment {
+    Text { text: String, style: CharStyle },
+    Image { src: String, width: Option<f32>, height: Option<f32> },
+}
+
+/// Возвращает содержимое визуальной строки, не теряя встроенные изображения.
+pub fn line_segments(paragraph: &Paragraph, start: usize, end: usize) -> Vec<LineSegment> {
+    let mut segments: Vec<LineSegment> = Vec::new();
+    let mut position = 0usize;
+
+    for inline in &paragraph.inlines {
+        match inline {
+            Inline::Text { text, style } => {
+                for character in text.chars() {
+                    if position >= start && position < end {
+                        match segments.last_mut() {
+                            Some(LineSegment::Text { text, style: previous }) if previous == style => text.push(character),
+                            _ => segments.push(LineSegment::Text { text: character.to_string(), style: style.clone() }),
+                        }
+                    }
+                    position += 1;
+                }
+            }
+            Inline::Image { src, width, height } => {
+                if position >= start && position < end {
+                    segments.push(LineSegment::Image { src: src.clone(), width: *width, height: *height });
+                }
+                position += 1;
+            }
+            Inline::LineBreak => position += 1,
+        }
+        if position >= end { break; }
+    }
+    segments
+}
+
+
+impl DocumentLayout {
+    /// Ячейка таблицы под точкой (x, y) на листе; позиция в тексте ячейки — ближайшая к точке.
+    pub fn cell_at(&self, doc: &Document, m: &dyn TextMeasurer, page: usize, x: f32, y: f32) -> Option<CellPos> {
+        let items = &self.pages.get(page)?.items;
+        for item in items {
+            let PlacedItem::Table { block, rows, .. } = item else {
+                continue;
+            };
+            for row in rows {
+                for cell in &row.cells {
+                    let inside = x >= cell.x && x <= cell.x + cell.width && y >= cell.y && y <= cell.y + cell.height;
+                    if !inside {
+                        continue;
+                    }
+                    let offset = cell_text_offset(doc, m, *block, row.source_row, cell.source_cell, cell, x, y);
+                    return Some(CellPos { block: *block, row: row.source_row, col: cell.source_cell, offset });
+                }
+            }
+        }
+        None
+    }
+
+    /// Прямоугольник курсора внутри ячейки.
+    pub fn cell_caret(&self, doc: &Document, m: &dyn TextMeasurer, cell_pos: CellPos) -> Option<CaretRect> {
+        let paragraph = cell_paragraph_of(doc, cell_pos.block, cell_pos.row, cell_pos.col)?;
+        for (page_index, page) in self.pages.iter().enumerate() {
+            for item in &page.items {
+                let PlacedItem::Table { block, rows, .. } = item else {
+                    continue;
+                };
+                if *block != cell_pos.block {
+                    continue;
+                }
+                for row in rows.iter().filter(|r| r.source_row == cell_pos.row) {
+                    for cell in row.cells.iter().filter(|c| c.source_cell == cell_pos.col) {
+                        let Some(block_layout) = cell.blocks.first() else {
+                            continue;
+                        };
+                        let offset = cell_pos.offset;
+                        let line = block_layout
+                            .lines
+                            .iter()
+                            .rev()
+                            .find(|l| offset >= l.start)
+                            .or_else(|| block_layout.lines.first())?;
+                        let offset = offset.clamp(line.start, line.end);
+                        let widths = atom_widths(paragraph, line.start, offset, m, line.avail);
+                        let x = line.x + widths.iter().sum::<f32>();
+                        return Some(CaretRect { page: page_index, x, y: line.y, height: line.height });
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+fn cell_paragraph_of(doc: &Document, block: usize, row: usize, col: usize) -> Option<&Paragraph> {
+    match doc.blocks.get(block)? {
+        Block::Table(table) => match table.rows.get(row)?.get(col)?.blocks.first()? {
+            Block::Paragraph(p) => Some(p),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cell_text_offset(
+    doc: &Document,
+    m: &dyn TextMeasurer,
+    block: usize,
+    row: usize,
+    col: usize,
+    cell: &CellLayout,
+    x: f32,
+    y: f32,
+) -> usize {
+    let Some(paragraph) = cell_paragraph_of(doc, block, row, col) else {
+        return 0;
+    };
+    let Some(block_layout) = cell.blocks.first() else {
+        return 0;
+    };
+    let line = block_layout
+        .lines
+        .iter()
+        .find(|l| y >= l.y && y < l.y + l.height)
+        .or_else(|| block_layout.lines.last());
+    let Some(line) = line else {
+        return 0;
+    };
+    let widths = atom_widths(paragraph, line.start, line.end, m, line.avail);
+    let mut offset = line.start + widths.len();
+    let mut cursor_x = line.x;
+    for (i, width) in widths.iter().enumerate() {
+        if x < cursor_x + width / 2.0 {
+            offset = line.start + i;
+            break;
+        }
+        cursor_x += width;
+    }
+    offset
 }
